@@ -1296,13 +1296,25 @@ static void test_localcli_robustness(void)
        * for a 300 ms deadline, and a nightly runner that stalled for a
        * second failed it (run 46047837857, attempt 1). It holds for 30 s
        * now and is killed below; a call that waits for it still fails. */
-      const pid_t pid = lc_daemon(lfd, NULL, 0u, 30000000);
-      char out[256]; size_t n = 0;
-      const uint64_t t0 = net_now_ms();
-      const localcli_status_t st = localcli_call(path, "PING", NULL, 300u, out, sizeof out, &n);
-      const uint64_t took = net_now_ms() - t0;
-      (void)kill(pid, SIGKILL); (void)waitpid(pid, &ws, 0); (void)close(lfd);
-      CHECK(st == LOCALCLI_ERR_TIMEOUT && took >= 250u && took < 10000u,
+      /* V4-376 (F860): and the 10 s bound that replaced it passed a
+       * deadline twenty times too long. The bound is 1.5 s again, and the
+       * call is made up to three times: one stalled runner does not fail
+       * it, a deadline that is wrong fails all three. */
+      localcli_status_t st = LOCALCLI_OK;
+      uint64_t took = 0;
+      int tries = 0;
+      (void)close(lfd);
+      do {
+          const int l2 = lc_listen(path);
+          const pid_t pid = lc_daemon(l2, NULL, 0u, 30000000);
+          char out[256]; size_t n = 0;
+          const uint64_t t0 = net_now_ms();
+          st = localcli_call(path, "PING", NULL, 300u, out, sizeof out, &n);
+          took = net_now_ms() - t0;
+          (void)kill(pid, SIGKILL); (void)waitpid(pid, &ws, 0); (void)close(l2);
+          tries++;
+      } while (tries < 3 && st == LOCALCLI_ERR_TIMEOUT && took >= 1500u);
+      CHECK(st == LOCALCLI_ERR_TIMEOUT && took >= 250u && took < 1500u,
             "localcli: a daemon that never answers is a TIMEOUT at the deadline"); }
 
     /* Spec 8's 8192-byte line cap, LF included, from both sides (V4-55). A

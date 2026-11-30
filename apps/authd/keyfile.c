@@ -662,16 +662,17 @@ keyfile_status_t keyfile_restage_sealed(const char *path, const uint8_t *buf, si
      * anything else that is in the way. */
     char stale[4096];
     keyfile_status_t r = move_aside(fresh, 0, stale, sizeof stale);
-    if (r == KEYFILE_ERR_EXISTS && unlink(fresh) == 0) {
+    if (r == KEYFILE_ERR_EXISTS) {
         /* V4-375 (F858): a hundred of them are already kept. This one is
          * given up so that the key THIS run staged can be written: V4-374
-         * answered io-error here and wrote nothing. */
-        r = KEYFILE_OK;
+         * answered io-error here and wrote nothing. V4-376 (F863): given
+         * up by being written over, so that it goes only when the new
+         * bytes are there; V4-375 unlinked it first, and a write that then
+         * failed left neither. */
+        r = publish_how(fresh, buf, len, 1);
+    } else if (r == KEYFILE_OK) {
+        r = publish(fresh, buf, len);
     }
-    if (r != KEYFILE_OK) {
-        return r == KEYFILE_ERR_EXISTS ? KEYFILE_ERR_IO : r;
-    }
-    r = publish(fresh, buf, len);
     if (r != KEYFILE_OK) {
         return r == KEYFILE_ERR_EXISTS ? KEYFILE_ERR_IO : r;
     }

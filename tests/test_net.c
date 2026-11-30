@@ -900,7 +900,7 @@ static void server_vs_header(uint32_t len, const char *name) {
     snprintf(full, sizeof(full), "%s (rejected after %llu ms, no payload read)", name,
              (unsigned long long)g_srv_rep.elapsed_ms);
     CHECK(sent && ok && g_srv_rep.res.status == DEMO_ERR_FRAME_SIZE && g_srv_rep.res.frame_status == FRAME_BAD_LENGTH &&
-              g_srv_rep.res.stage == DEMO_STAGE_CLIENT_HELLO && g_srv_rep.elapsed_ms < 500u &&
+              g_srv_rep.res.stage == DEMO_STAGE_CLIENT_HELLO && g_srv_rep.elapsed_ms < 1500u &&
               g_srv_rep.res.pending_active_after == 0,
           full);
 }
@@ -925,7 +925,7 @@ static void test_t3_oversize(void) {
     net_close(&c);
     session_wipe(&sess);
     CHECK(sent && ok && g_srv_rep.res.status == DEMO_ERR_FRAME_SIZE && g_srv_rep.res.stage == DEMO_STAGE_SESSION &&
-              dt < 500u,
+              dt < 1500u,
           "T3: session-state header 65562 (one over the record maximum) -> FRAME_BAD_LENGTH, no payload read");
 
     /* Client side: ServerHello header one over its limit. */
@@ -933,7 +933,7 @@ static void test_t3_oversize(void) {
     uint64_t elapsed = 0;
     client_vs_raw_server(RAW_SRV_OVERSIZE_SH_HEADER, &r, &elapsed);
     CHECK(r.status == DEMO_ERR_FRAME_SIZE && r.frame_status == FRAME_BAD_LENGTH && r.stage == DEMO_STAGE_SERVER_HELLO &&
-              elapsed < 500u,
+              elapsed < 1500u,
           "T3: client rejects a ServerHello header of 4546 (one over the 4545 limit) immediately");
 }
 

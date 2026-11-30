@@ -3662,6 +3662,17 @@ try:
         e7, a7 = unsent("a stranger's file and the directory read-only", lambda: (swap_in(), ro()), rw)
         if kept7 != [STR] or a7 or "could not be moved aside" not in e7 or "it is not kept" in e7:
             print("LATE: an unsent rotate that could not move a stranger's file aside did not say so"); sys.exit(11)
+        # V4-376 (F862): F854's row called the state above "unreadable and
+        # read-only". This is that one: its own key, which it can neither
+        # read nor move.
+        kept7.clear()
+        def rw0():
+            os.chmod(tmp + "/rtdev", 0o700)
+            if os.path.lexists(nxt): os.chmod(nxt, 0o600); kept7.append(open(nxt, "rb").read()); os.remove(nxt)
+        e7, a7 = unsent(".ek.next unreadable and the directory read-only", lambda: (os.chmod(nxt, 0), ro()), rw0)
+        if (len(kept7) != 1 or kept7[0][:4] == STR[:4] or a7 or "could not be moved aside" not in e7
+                or "could not be removed" in e7 or "it is not kept" in e7):
+            print("LATE: an unsent rotate that could neither read nor move its staged key did not say so"); sys.exit(11)
     else:
         print("LATE-SKIP-ROOT")
     r7, e7 = run(args("login", port))
@@ -3692,7 +3703,7 @@ case "$RT" in
 esac
 echo "PASS: E2E: a ROTATE that arrives late and a second rotate meanwhile leave the device able to log in: the staged key is offered again, never removed (F787)"
 if grep -q '^LATE-SKIP-ROOT$' "$TMP/rt.txt"; then
-    echo "SKIP: E2E: running as root, so an unreadable or unremovable .ek.next after an unsent ROTATE was not tested (F854)"
+    echo "SKIP: E2E: running as root, so an unreadable or unremovable .ek.next after an unsent ROTATE, and a copy of the live key that could not be removed, were not tested (F796, F854)"
     echo "PASS: E2E: a rotate whose ROTATE could not be written removes the key it staged, and moves aside what else has the name (F849, F854)"
 else
     echo "PASS: E2E: a rotate whose ROTATE could not be written removes the key it staged, moves aside what else has the name or cannot be read, and says so when it can do neither (F849, F854)"
@@ -4246,6 +4257,7 @@ try:
     if not did.is_set() or rotations() != 11 or r13 == 0:
         print("SWAP: the thirteenth rotate's session was not cut"); sys.exit(9)
     if (os.path.lexists(nxt) or "is no longer the key this run staged" not in e13 or "it is not kept" in e13
+            or "nothing is at" in e13          # V4-376: that line is for a name with nothing at it
             or not strangers_aside(1) or open(ek, "rb").read() != k12):
         print("SWAP: a rotate that never sent its key deleted what was at .ek.next without comparing it"); sys.exit(16)
     r13b, e13b = run(args("login", port))
@@ -4256,6 +4268,7 @@ try:
     r13c, e13c = run(args("rotate", ls.getsockname()[1])); ls.close()
     print("fresh rotate, session cut: exit", r13c); print(e13c)
     if (not did.is_set() or r13c == 0 or os.path.lexists(nxt) or "it is not kept" not in e13c
+            or "nothing is at" in e13c
             or not strangers_aside(0)):
         print("SWAP: a rotate that never sent its key did not remove the key it staged"); sys.exit(16)
 
@@ -4338,6 +4351,7 @@ try:
         if not did.is_set() or rotations() != 14:
             print("SWAP: the relay never held the sixteenth probe's login code, or the daemon rotated"); sys.exit(9)
         if (r16 == 0 or "not rotating" not in e16 or "is NOT known to hold the live key" not in e16
+                or "The key this run opened is the live one" not in e16      # V4-376: which wording, too
                 or "holds the LIVE key" in e16 or "Do NOT remove it" in e16):
             print("SWAP: a rotate told to keep a .ek.next the line before had said was not known to hold the key"); sys.exit(18)
         os.chmod(nxt3, 0o600)
@@ -4349,6 +4363,12 @@ except SystemExit:
 except Exception as e:
     print(f"SWAP: the test itself failed: {e!r}"); rc = 9
 finally:
+    # V4-376 (F865): steps 14 to 16 make a device directory 0500. If one
+    # ended early it stayed so, the shell's rm -rf failed on it, and the
+    # work directory was left behind with the test's keys.
+    for d in ("swdev", "swdev2", "swdev3"):
+        try: os.chmod(f"{tmp}/{d}", 0o700)
+        except OSError: pass
     dp.send_signal(signal.SIGTERM)
     try: dp.wait(10)
     except subprocess.TimeoutExpired: dp.kill(); dp.wait()

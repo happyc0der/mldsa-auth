@@ -1952,7 +1952,7 @@ static void test_signal_ends_the_wait(void)
     const long ms = (long)(t1.tv_sec - t0.tv_sec) * 1000L + (long)(t1.tv_usec - t0.tv_usec) / 1000L;
     CHECK(g_f399_signals == 1, "signal: the signal arrived during the wait (the canary)");
     CHECK(rc == 0, "signal: a wait ended by a signal is a turn with nothing served, not an error (F399)");
-    CHECK(ms >= 150L && ms < 1500L,
+    CHECK(ms >= 150L && ms < 2500L,   /* V4-376 (F861): 1500 left 1.3 s for a stalled runner */
           "signal: a signal 200 ms into a 3000 ms wait ends the turn then, not 3000 ms later (F399)");
     (void)sigaction(SIGALRM, &old, NULL);
     evloop_close_all(&ev);

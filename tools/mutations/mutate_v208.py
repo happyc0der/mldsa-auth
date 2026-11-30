@@ -25,8 +25,8 @@ KF = "apps/authd/keyfile.c"
 CL = "apps/authd/client_cli.c"
 
 M = {
-    "SI1": [(KF, '    r = publish(fresh, buf, len);\n    if (r != KEYFILE_OK) {\n        return r == KEYFILE_ERR_EXISTS ? KEYFILE_ERR_IO : r;\n    }\n    r = move_aside(path, 1, aside, aside_cap);\n',
-             '    r = move_aside(path, 1, aside, aside_cap); /* MUTATION SI1 */\n    if (r == KEYFILE_OK) { r = publish(fresh, buf, len); }\n    if (r != KEYFILE_OK) {\n        return r == KEYFILE_ERR_EXISTS ? KEYFILE_ERR_IO : r;\n    }\n')],
+    "SI1": [(KF, '    } else if (r == KEYFILE_OK) {\n        r = publish(fresh, buf, len);\n    }\n    if (r != KEYFILE_OK) {\n        return r == KEYFILE_ERR_EXISTS ? KEYFILE_ERR_IO : r;\n    }\n    r = move_aside(path, 1, aside, aside_cap);\n',
+             '    } else if (r == KEYFILE_OK) {\n        r = move_aside(path, 1, aside, aside_cap); /* MUTATION SI1 */\n        if (r == KEYFILE_OK) { r = publish(fresh, buf, len); }\n    }\n    if (r != KEYFILE_OK) {\n        return r == KEYFILE_ERR_EXISTS ? KEYFILE_ERR_IO : r;\n    }\n')],
     "SI2": [(KF, '    keyfile_status_t r = move_aside(fresh, 0, stale, sizeof stale);\n',
              '    (void)stale; (void)unlink(fresh);\n    keyfile_status_t r = KEYFILE_OK; /* MUTATION SI2 */\n')],
     "SI3": [(KF, '    if (r != KEYFILE_OK) {\n        (void)unlink(fresh);\n        return r;\n    }\n    fsync_parent_dir(path);\n',

@@ -24487,3 +24487,40 @@ Spec v1.134: erratum 185 (10.2). REPRODUCE cites V4-374's runs: CI
 Counts: 949 mutations, 179 campaigns, 1001 anchors; 859 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636 and F644 open); spec v1.134, 185 errata; 66 tests.
+
+## V4-376: what the hundred-and-fifteenth review found (F860 to F867)
+
+**The hundred-and-fifteenth review** attacked V4-375 from a copy of the
+tree, built offline, against a real daemon on macOS and in a Linux
+container, with traps and twelve mutants. No key loss, lock-out, exposure
+or wrongful delete. One Low, seven Info, all in tests and documents but
+two corners of one function. It reported three small departures of its
+own, none touching the repository.
+
+- **F860 (Low): the flake fix made the check blind.** Widening F859's
+  bound to 10 s let a deadline twenty times too long pass. A bound loose
+  enough never to flake and tight enough to mean something does not
+  exist for one measurement, so the measurement is made up to three
+  times against the tight bound.
+- **F861 (Info).** Four other bounds with less slack than the one that
+  failed are widened to just under what they must distinguish from. Two
+  more are left, and named.
+- **F862 to F867 (Info).** The runbook; a row that described a test
+  state that did not exist; the stale file written over, not unlinked
+  first; three directories restored in a `finally`; one more SKIP line;
+  and a leftover public-key file the runbook now names.
+
+**No specification change.** Erratum 185's "removed, once a hundred such
+files are kept" stays true of a file that is written over.
+
+Campaign v210: SK1 (the deadline), SK2 (the stale file), SK3 (a line
+said of the wrong state). Re-anchored: v208's SI1, v209's SJ6.
+
+Checks. Hand controls on macOS under ASan: 85 mutants (v210's three, v82, v152, v208, v209 and every other mutant of `keyfile.c`), 84 killed by the named check and v75 KC5 surviving as it always does on one uid. In a Linux container, gcc and clang: both suites 100%, every v204 to v210 mutant it runs named (SK1 is not among them: it is run on macOS and by the nightly), Release builds of the daemon and client. gcc-16 at -O0 and -O2 on the six changed C files: no warning. 66 of 66 on the plain, ASan and UBSan trees, 36 of 36 fuzz, 3 of 3 WebAssembly, build current, no residue. Not tested: real root, a second uid, and what V4-375 listed; the widened bounds of F861 were not shown to fail on a stalled runner before or after.
+
+REPRODUCE cites V4-375's runs: CI 46345109766 (16/16) and nightly
+46345113366 (194/194) on d8d2b9e.
+
+Counts: 952 mutations, 180 campaigns, 1004 anchors; 867 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636 and F644 open); spec v1.134, 185 errata; 66 tests.

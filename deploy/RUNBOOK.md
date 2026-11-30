@@ -973,8 +973,9 @@ Files named `<handle>.ek.next.displaced.<pid>` (or that with `.1`, `.2`, …
 after it) beside a key are what the client found at `.ek.next` in place of
 the key it had staged, moved aside so that the staged or accepted key could
 be written (since V4-372; the client says `what was there is now …`,
-`What was at … is now …` or `it is not removed, and is now …` when it makes
-one, and `could not be moved aside` when it cannot). The client never reads
+`What was there is now …`, `What was at … is now …` or `it is not removed,
+and is now …` when it makes one, and `could not be moved aside` when it
+cannot). The client never reads
 or removes them. They are whatever was put there, with the mode it had: a
 file a restore or a sync tool wrote, or a key envelope. One can also be a
 key the client itself staged and never sent, if that file could no longer
@@ -990,7 +991,11 @@ work and `<handle>.ek.next` is not a key file, move that file away and
 rename the `.restage.<pid>` file to `<handle>.ek.next`; the next `login`
 asks the daemon which key is live. A later client with the same process id
 does not remove such a file: it moves it to
-`<handle>.ek.next.restage.<pid>.displaced.<pid>` (since V4-374).
+`<handle>.ek.next.restage.<pid>.displaced.<pid>` (since V4-374), unless a
+hundred of those are there already, when it writes over it without a word
+(since V4-375). A `<handle>.ek.next.newpub.<pid>` file is the public half
+of a key a rotate made while the directory could not be written; nothing
+reads it, and it can be removed.
 
 ## 20. Lock a user out
 
