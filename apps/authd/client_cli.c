@@ -1073,10 +1073,10 @@ static int client_resolve_key_locked(const char *prog, const char *sub, const cl
                 /* V4-374 (F848): "It holds the live key" was said here of a
                  * file the line before had said was not known to. */
                 fprintf(stderr, "%s %s: the interrupted rotation is NOT completed, and %s is NOT known to hold "
-                                "the live key (see above). This login goes on with the key it opened; no file "
+                                "the live key (see above). The key this run opened is the live one; no file "
                                 "is known to hold it\n", prog, sub, next_path);
             }
-            g_resolve_kept_next = 1;
+            g_resolve_kept_next = held ? 1 : 2;   /* V4-375 (F853): rotate says which */
             memcpy(kp_out, &next_kp, sizeof next_kp);
             memset(&next_kp, 0, sizeof next_kp);
             rc = EX_OK;
@@ -1301,24 +1301,24 @@ static void rotate_say_kept(const char *prog, const char *next_path)
  * without a word, where every other exit moves such a file aside: what has
  * the name and is not this run's is not this run's to delete (keyfile.h).
  * 1: the staged key was there and is removed. 0: it is there and unlink
- * failed (errno is unlink's; the caller says so). 2: nothing is there, or
- * what is there was not it and that has been said. */
+ * failed (errno is unlink's; the caller says so). 2: what is there was not
+ * it, and that has been said. 3 (V4-375, F856): nothing is there. */
 static int rotate_drop_unsent(const char *prog, const char *next_path,
                               const uint8_t digest[KEYFILE_DIGEST_BYTES])
 {
     struct stat st;
     if (lstat(next_path, &st) != 0 && errno == ENOENT) {
-        return 2;
+        return 3;
     }
     int exposed = 0;
     const keyfile_status_t is = keyfile_staged_is(next_path, digest, &exposed);
     if (is == KEYFILE_OK) {
-        return unlink(next_path) == 0 ? 1 : (errno == ENOENT ? 2 : 0);
+        return unlink(next_path) == 0 ? 1 : (errno == ENOENT ? 3 : 0);
     }
     char aside[PATH_MAX];
     const keyfile_status_t ds = keyfile_displace(next_path, aside, sizeof aside);
     if (ds == KEYFILE_OK && aside[0] == '\0') {
-        return 2;
+        return 3;
     }
     if (ds == KEYFILE_OK) {
         fprintf(stderr, "%s rotate: %s %s: it is not removed, and is now %s. The key this run staged was "
@@ -1396,6 +1396,15 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
     if (g_resolve_kept_next) {
         authd_secret_free(pass, pass_len);
         mldsa_keypair_free(&old_kp);
+        if (g_resolve_kept_next == 2) {
+            /* V4-375 (F853): the line below followed "is NOT known to hold
+             * the live key" with "holds the LIVE key ... Do NOT remove it". */
+            fprintf(stderr, "%s rotate: not rotating: the earlier rotation could not be completed, because "
+                            "the device's .pub could not be updated, and %s is NOT known to hold the live "
+                            "key (the lines above say why). If a login now fails, an administrator must "
+                            "re-enrol this device\n", prog, next_path);
+            return EX_FAIL;
+        }
         fprintf(stderr, "%s rotate: not rotating: %s holds the LIVE key and could not be put in place, "
                         "because the device's .pub could not be updated (the lines above say how). Do NOT "
                         "remove it. Mend that, log in once (which completes the earlier rotation), then "
@@ -1595,6 +1604,10 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
         } else if ((dropped = rotate_drop_unsent(prog, next_path, next_digest)) != 1) {
             if (dropped == 0) {
                 rotate_say_kept(prog, next_path);   /* F645 */
+            } else if (dropped == 3) {
+                /* V4-375 (F856): this exit said nothing at all of the key. */
+                fprintf(stderr, "%s rotate: no session was opened, so the new key was never sent; nothing "
+                                "is at %s now\n", prog, next_path);
             }
         } else {
             /* F553: when the session failed before the daemon judged the
@@ -1647,7 +1660,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
         } else if (unsent == 1) {
             fprintf(stderr, "%s rotate: ROTATE could not be sent, so the new key was never sent; "
                             "it is not kept\n", prog);
-        } else if (unsent == 2) {
+        } else if (unsent == 2 || unsent == 3) {
             /* V4-374 (F849): what had the name is accounted for above. */
             fprintf(stderr, "%s rotate: ROTATE could not be sent, so the new key was never sent\n", prog);
         } else {

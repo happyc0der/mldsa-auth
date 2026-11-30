@@ -1,0 +1,8 @@
+SJ1|^authd_e2e$|a rotate said .ek.next holds the LIVE key after saying it was not known to (F853)
+SJ2|^authd_e2e$|a rotate whose ROTATE could not be written did not remove its own key and only that, or did not say what it left (F849, F854)
+SJ3|^authd_e2e$|a rotate whose ROTATE could not be written did not remove its own key and only that, or did not say what it left (F849, F854)
+SJ4|^authd_e2e$|a rotate whose ROTATE could not be written did not remove its own key and only that, or did not say what it left (F849, F854)
+SJ5|^authd_e2e$|a rotate that never sent its key removed what was at .ek.next without comparing it (F849)
+SJ6|^test_authd_keyfile$|restage: with a hundred stale files kept already, one more does not stop the staged bytes being written (F858)
+SJ7|^authd_e2e$|a rotate whose ROTATE could not be written did not remove its own key and only that, or did not say what it left (F849, F854)
+SJ8|^authd_e2e$|a rotate that never sent its key removed what was at .ek.next without comparing it (F849)

@@ -3398,8 +3398,9 @@ try:
         reset, so that the client's next write fails at once. The client is
         stopped while its last frame is passed and the reset made, so that it
         cannot write first whatever the scheduler does."""
-        def __init__(self, policy):
+        def __init__(self, policy, on_cut=None):
             self.policy, self.held, self.n = policy, [], 0
+            self.on_cut = on_cut               # V4-375: run while the client is stopped, before the reset
             self.ls = socket.socket(); self.ls.bind(("127.0.0.1", 0))
             self.up = lambda: socket.create_connection(("127.0.0.1", port))
             self.ls.listen(4); self.addr = self.ls.getsockname()
@@ -3436,6 +3437,7 @@ try:
                         if not last:
                             c.sendall(h + body); k += 1; continue
                         try:
+                            if self.on_cut: self.on_cut()
                             c.sendall(h + body)
                             c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
                             # On Linux a close does not release a socket another
@@ -3606,6 +3608,65 @@ try:
     r6, e6 = run(args("login", port))
     if r6 != 0:
         print("LATE: the device does not log in after the refused rotation\n" + e6); sys.exit(4)
+
+    # 7. (V4-375, F854) A FRESH rotate whose ROTATE cannot be written removes
+    # the key it staged and never sent -- and only that (F849). V4-374 tested
+    # the exit where no session opens; this exit, and four of the five things
+    # the function can answer, were run by no test.
+    import glob
+    STR = b"not this run's key\n"
+    def unsent(tag, on_cut, after=lambda: None):
+        cutr = Relay(lambda i: (0, None, 2), on_cut)
+        try:
+            r, e = run(args("rotate", cutr.addr[1]))
+        finally:
+            after()
+        print(f"unsent rotate ({tag}): exit", r); print(e)
+        if r == 0 or "ROTATE could not be sent" not in e:
+            print("LATE: the cut connection did not fail a fresh ROTATE's write: this leg shows nothing"); sys.exit(9)
+        aside = glob.glob(nxt + ".displaced.*")
+        for g in aside: os.chmod(g, 0o600)
+        got = [open(g, "rb").read() for g in aside]
+        for g in aside: os.remove(g)
+        return e, got
+    live7 = open(ek, "rb").read()
+    e7, a7 = unsent("nothing changed", None)
+    if os.path.lexists(nxt) or a7 or "so the new key was never sent; it is not kept" not in e7:
+        print("LATE: an unsent rotate did not remove the key it staged"); sys.exit(11)
+    def swap_in():
+        t = nxt + ".swap"
+        with open(t, "wb") as f: f.write(STR)
+        os.chmod(t, 0o600); os.replace(t, nxt)
+    e7, a7 = unsent("a stranger's file swapped in", swap_in)
+    if (os.path.lexists(nxt) or a7 != [STR] or "is no longer the key this run staged" not in e7
+            or "it is not kept" in e7 or "so the new key was never sent" not in e7):
+        print("LATE: an unsent rotate removed what was at .ek.next without comparing it"); sys.exit(11)
+    e7, a7 = unsent(".ek.next removed", lambda: os.remove(nxt))
+    if (os.path.lexists(nxt) or a7 or "so the new key was never sent" not in e7 or "it is not kept" in e7
+            or "could not be removed" in e7):
+        print("LATE: an unsent rotate whose staged key had vanished did not say only that it was never sent"); sys.exit(11)
+    if os.geteuid() != 0:
+        e7, a7 = unsent(".ek.next made unreadable", lambda: os.chmod(nxt, 0))
+        if (os.path.lexists(nxt) or len(a7) != 1 or a7[0][:4] == STR[:4]
+                or "could not be read back, so it is not known to be the key this run staged" not in e7):
+            print("LATE: an unsent rotate removed a file it could not read"); sys.exit(11)
+        kept7 = []
+        def ro(): os.chmod(tmp + "/rtdev", 0o500)
+        def rw():
+            os.chmod(tmp + "/rtdev", 0o700)
+            if os.path.lexists(nxt): kept7.append(open(nxt, "rb").read()); os.remove(nxt)
+        e7, a7 = unsent("the directory read-only", ro, rw)
+        if (len(kept7) != 1 or a7 or "could not be removed: it is KEPT, though the daemon never had it" not in e7):
+            print("LATE: an unsent rotate that could not remove its key did not say it is kept (F573)"); sys.exit(11)
+        kept7.clear()
+        e7, a7 = unsent("a stranger's file and the directory read-only", lambda: (swap_in(), ro()), rw)
+        if kept7 != [STR] or a7 or "could not be moved aside" not in e7 or "it is not kept" in e7:
+            print("LATE: an unsent rotate that could not move a stranger's file aside did not say so"); sys.exit(11)
+    else:
+        print("LATE-SKIP-ROOT")
+    r7, e7 = run(args("login", port))
+    if r7 != 0 or open(ek, "rb").read() != live7:
+        print("LATE: the device does not log in after the unsent rotations\n" + e7); sys.exit(11)
     print("LATE: resolved"); rc = 0
 except Exception as e:                       # the test's own failure is not a finding (exit 9)
     print(f"LATE: the test itself failed: {e!r}"); rc = 9
@@ -3625,10 +3686,17 @@ case "$RT" in
 6) cat "$TMP/rt.txt"; fail "a re-offered key whose ROTATE could not be written was removed, or was not rotated to afterwards (F791)" ;;
 7) cat "$TMP/rt.txt"; fail "a copy of the live key at .ek.next stopped the rotation or was kept (F790)" ;;
 10) cat "$TMP/rt.txt"; fail "a copy of the live key at .ek.next that could not be removed did not stop the run with a line that says to remove it (F796)" ;;
+11) cat "$TMP/rt.txt"; fail "a rotate whose ROTATE could not be written did not remove its own key and only that, or did not say what it left (F849, F854)" ;;
 8) cat "$TMP/rt.txt"; fail "a re-offered key the daemon refused was removed, changed the key, or the client did not say what ends it (F790)" ;;
 *) cat "$TMP/rt.txt"; fail "the late-ROTATE test could not be made (exit $RT): this says nothing about F787" ;;
 esac
 echo "PASS: E2E: a ROTATE that arrives late and a second rotate meanwhile leave the device able to log in: the staged key is offered again, never removed (F787)"
+if grep -q '^LATE-SKIP-ROOT$' "$TMP/rt.txt"; then
+    echo "SKIP: E2E: running as root, so an unreadable or unremovable .ek.next after an unsent ROTATE was not tested (F854)"
+    echo "PASS: E2E: a rotate whose ROTATE could not be written removes the key it staged, and moves aside what else has the name (F849, F854)"
+else
+    echo "PASS: E2E: a rotate whose ROTATE could not be written removes the key it staged, moves aside what else has the name or cannot be read, and says so when it can do neither (F849, F854)"
+fi
 
 # V4-366, F794 (found by the hundred-and-fifth review): the idle timeout did
 # not bound a held ROTATE. The loop moves every deadline forward by the time
@@ -4191,6 +4259,15 @@ try:
             or not strangers_aside(0)):
         print("SWAP: a rotate that never sent its key did not remove the key it staged"); sys.exit(16)
 
+    # (V4-375, F856) ... and with the staged key gone meanwhile, this exit
+    # said nothing at all about the key.
+    ls, did = relay(1, 1, lambda: os.remove(nxt), drop=True)
+    r13d, e13d = run(args("rotate", ls.getsockname()[1])); ls.close()
+    print("fresh rotate, session cut and .ek.next removed: exit", r13d); print(e13d)
+    if (not did.is_set() or r13d == 0 or os.path.lexists(nxt) or "it is not kept" in e13d
+            or "so the new key was never sent; nothing is at" not in e13d or not strangers_aside(0)):
+        print("SWAP: a rotate that opened no session and found its staged key gone did not say it was never sent"); sys.exit(16)
+
     # 14. (F848) LAST, because it ends with the device locked out, as it
     # must: rotate, ACK held while .ek.next is swapped for an unreadable file
     # and the directory is made unwritable. Nothing can be put anywhere. The
@@ -4231,6 +4308,41 @@ try:
                 or "is KEPT so the next run can resolve it" in e15):
             print("SWAP: with no reply, a staged key that could not be put back was still said to be kept"); sys.exit(17)
         os.chmod(nxt2, 0o600)
+        # 16. (V4-375, F853) on a third device: an interrupted rotation, then
+        # ROTATE. The login inside it finds .ek.next live, cannot update the
+        # .pub, and cannot put the key back. V4-374 said so, and the rotate's
+        # own last line then said ".ek.next holds the LIVE key ... Do NOT
+        # remove it" of the stranger's file.
+        os.mkdir(tmp + "/swdev3", 0o700)
+        kg3 = subprocess.run([client, "keygen", "--dir", tmp + "/swdev3", "--passphrase-file", tmp + "/opass"],
+                             capture_output=True, text=True)
+        h3 = kg3.stdout.strip()
+        ek3 = f"{tmp}/swdev3/{h3}.ek"; nxt3 = ek3 + ".next"
+        img3 = open(f"{tmp}/swdev3/{h3}.pub", "rb").read()
+        s3 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s3.connect(tmp + "/sw-s.sock")
+        s3.sendall(f"ENROLL user={b'swap3'.hex()} handle={h3.encode().hex()} pk={img3[9 + img3[8]:].hex()} via=signup\n".encode())
+        ans3 = s3.recv(256); s3.close()
+        if kg3.returncode != 0 or not ans3.startswith(b"OK"):
+            print("SWAP: the third device could not be made", kg3.stderr, ans3); sys.exit(9)
+        def args3(p):
+            return [client, "rotate", "--handle", h3, "--key", ek3, "--passphrase-file", tmp + "/opass",
+                    "--server-id", "authd", "--server-pub", tmp + "/d/server.pub", "--port", str(p)]
+        ls, did = relay(1, 3, lambda: None, drop=True)
+        r16a, e16a = run(args3(ls.getsockname()[1])); ls.close()
+        if not did.is_set() or rotations() != 14 or not os.path.isfile(nxt3):
+            print("SWAP: the third device's interrupted rotation could not be made\n" + e16a); sys.exit(9)
+        ls, did = relay(2, 2, both(lambda: put_unreadable(nxt3), lambda: os.chmod(tmp + "/swdev3", 0o500)))
+        r16, e16 = run(args3(ls.getsockname()[1])); ls.close()
+        os.chmod(tmp + "/swdev3", 0o700)
+        print("rotate over an interrupted rotation, .ek.next unreadable and the directory unwritable: exit", r16); print(e16)
+        if not did.is_set() or rotations() != 14:
+            print("SWAP: the relay never held the sixteenth probe's login code, or the daemon rotated"); sys.exit(9)
+        if (r16 == 0 or "not rotating" not in e16 or "is NOT known to hold the live key" not in e16
+                or "holds the LIVE key" in e16 or "Do NOT remove it" in e16):
+            print("SWAP: a rotate told to keep a .ek.next the line before had said was not known to hold the key"); sys.exit(18)
+        os.chmod(nxt3, 0o600)
+    else:
+        print("SWAP-SKIP-ROOT")
     print("SWAP: the accepted key reached .ek every time, and what was swapped in was kept aside"); rc = 0
 except SystemExit:
     raise
@@ -4259,13 +4371,20 @@ case "$SW" in
 15) cat "$TMP/sw.txt"; fail "a rotate that could not update the .pub kept a swapped .ek.next and said it held the new key (F848)" ;;
 16) cat "$TMP/sw.txt"; fail "a rotate that never sent its key removed what was at .ek.next without comparing it (F849)" ;;
 17) cat "$TMP/sw.txt"; fail "a staged key that could not be put back was said to be kept and to hold the new key (F848)" ;;
+18) cat "$TMP/sw.txt"; fail "a rotate said .ek.next holds the LIVE key after saying it was not known to (F853)" ;;
 *) cat "$TMP/sw.txt"; fail "the swapped-.ek.next test could not be made (exit $SW): this says nothing about F817" ;;
 esac
 echo "PASS: E2E: a .ek.next swapped while the daemon is asked is not renamed over .ek, by login or by rotate, and the client says so (F817)"
 echo "PASS: E2E: and the key the daemon accepted is written to .ek, what was swapped in is moved aside, and the next login works (F823, F833)"
 echo "PASS: E2E: a .ek.next that only became readable is the same key and is removed; with the ACK lost, .ek.next is the staged key again and the next login completes the rotation (F830, F832)"
 echo "PASS: E2E: an unreadable file swapped in at .ek.next does not lose the key, with the ACK delivered or lost; a deleted or exposed one is written again; a re-offered one is compared too (F838, F839, F841, F842)"
-echo "PASS: E2E: when .ek or the .pub cannot be written the accepted key goes back to .ek.next and is said to be there; when nothing can be written that is said; an unsent rotate removes only its own key (F847, F848, F849)"
+if grep -q '^SWAP-SKIP-ROOT$' "$TMP/sw.txt"; then
+    # V4-375 (F855): the PASS line claimed this at euid 0, where it is not run.
+    echo "SKIP: E2E: running as root, so a key directory made unwritable was not tested (F848, F853)"
+    echo "PASS: E2E: when .ek or the .pub cannot be written the accepted key goes back to .ek.next and is said to be there; an unsent rotate removes only its own key (F847, F848, F849)"
+else
+    echo "PASS: E2E: when .ek or the .pub cannot be written the accepted key goes back to .ek.next and is said to be there; when nothing can be written that is said, by rotate's last line too; an unsent rotate removes only its own key (F847, F848, F849, F853)"
+fi
 
 # V4-371 (F827): the two passphrase scans again, over everything the legs
 # since the first scan wrote.

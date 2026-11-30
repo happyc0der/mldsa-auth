@@ -103,7 +103,7 @@ clang ships no libFuzzer runtime, hence Homebrew LLVM.
 
 ## Mutation campaigns
 
-941 committed mutations in 178 campaigns, each a defect the tests must catch
+949 committed mutations in 179 campaigns, each a defect the tests must catch
 **by name**. One campaign, on an ASan tree -- v72's two mutations take about
 twenty minutes; a larger one, such as v56's twenty, takes hours:
 
@@ -122,7 +122,7 @@ off Linux they read `SURVIVED(EXPECTED off Linux)` instead. Before editing sourc
 check that every campaign still applies:
 
 ```bash
-python3 tools/audit/check_mutation_anchors.py .                       # ALL ANCHORS OK (993 anchors checked; 941 mutations across 178 campaigns)
+python3 tools/audit/check_mutation_anchors.py .                       # ALL ANCHORS OK (1001 anchors checked; 949 mutations across 179 campaigns)
 ```
 
 ## The formal model
@@ -193,8 +193,8 @@ is not compiled). ADVISORIES.md accounts for every one.
   headless-browser job, `caddy proxy (Linux, Docker)`, and the runbook
   rehearsed top to bottom under systemd (V4-99; on two Ubuntus since
   V4-103). 16 jobs; run
-  45992520979 on `e6bfe56` (V4-373): 16/16.
+  46047834461 on `011d4d4` (V4-374): 16/16.
 - **Nightly** (`.github/workflows/nightly.yml`): every committed mutation
   campaign on fresh ASan trees, 600 s on each of twelve fuzz targets, the
-  ProVerif model and its controls. Run 45992524649 on `e6bfe56`: 192/192, all 177
+  ProVerif model and its controls. Run 46047837857 on `011d4d4`: 193/193 on its second attempt (the first was 192/193, a timing bound since widened, F859), all 178
   campaigns among them.

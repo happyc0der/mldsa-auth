@@ -972,10 +972,14 @@ which says `was a copy of the live key` (since V4-365).
 Files named `<handle>.ek.next.displaced.<pid>` (or that with `.1`, `.2`, …
 after it) beside a key are what the client found at `.ek.next` in place of
 the key it had staged, moved aside so that the staged or accepted key could
-be written (since V4-372; the client says `what was there is now …` or
-`What was at … is now …` when it makes one). The client never reads or
-removes them. They are whatever was put there, with the mode it had: a file
-a restore or a sync tool wrote, or a key envelope. Look at where it came
+be written (since V4-372; the client says `what was there is now …`,
+`What was at … is now …` or `it is not removed, and is now …` when it makes
+one, and `could not be moved aside` when it cannot). The client never reads
+or removes them. They are whatever was put there, with the mode it had: a
+file a restore or a sync tool wrote, or a key envelope. One can also be a
+key the client itself staged and never sent, if that file could no longer
+be read when the client came to remove it (since V4-374): the daemon never
+had that key. Look at where it came
 from, check that `login` works, and remove it; nothing depends on it. The
 client stops moving files aside when a hundred of one process id's names
 are taken, and then says the staged key `could not be put back` or `could

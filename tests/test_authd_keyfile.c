@@ -510,6 +510,24 @@ int main(void) {
           CHECK(r7 == KEYFILE_OK && fsize(nx) == (long)bl && fsize(as) == 17 && fsize(rd) == 22 && fsize(rs) == -1,
                 "restage: a file an earlier run left under the writer's name is moved aside, not removed (F851)");
           (void)unlink(as); (void)unlink(rd);
+          /* V4-375 (F858): ... and with a hundred of those kept already, the
+           * stale file goes and the staged bytes are written all the same. */
+          { int kept = 0;
+            F817_PUT(rd, "kept", 4u);
+            for (int i = 1; i < KEYFILE_ASIDE_NAMES; i++) {
+                snprintf(nm, sizeof nm, "%s.%d", rd, i);
+                const int d = open(nm, O_WRONLY | O_CREAT | O_EXCL, 0600);
+                if (d >= 0) { (void)close(d); kept++; } }
+            F817_PUT(nx, "a stranger's file", 17u);
+            F817_PUT(rs, "an earlier run's bytes", 22u);
+            const keyfile_status_t r9 = keyfile_restage_sealed(nx, buf, bl, as, sizeof as);
+            for (int i = 1; i < KEYFILE_ASIDE_NAMES; i++) {
+                snprintf(nm, sizeof nm, "%s.%d", rd, i);
+                (void)unlink(nm); }
+            CHECK(kept == KEYFILE_ASIDE_NAMES - 1 && r9 == KEYFILE_OK && fsize(nx) == (long)bl && fsize(as) == 17 &&
+                      fsize(rd) == 4 && fsize(rs) == -1,
+                  "restage: with a hundred stale files kept already, one more does not stop the staged bytes being written (F858)");
+            (void)unlink(as); (void)unlink(rd); }
           int made = 0;
           F817_PUT(ab, "taken", 5u);
           for (int i = 1; i < KEYFILE_ASIDE_NAMES; i++) {

@@ -6,6 +6,6 @@ SI5|^authd_e2e$|an accepted key put back at .ek.next was said not to be the key 
 SI6|^authd_e2e$|an accepted key put back at .ek.next was said not to be the key the daemon accepted (F847)
 SI7|^authd_e2e$|a rotate that could not update the .pub kept a swapped .ek.next and said it held the new key (F848)
 SI8|^authd_e2e$|a staged key that could not be put back was said to be kept and to hold the new key (F848)
-SI9|^authd_e2e$|a rotate that never sent its key removed what was at .ek.next without comparing it (F849)
+SI9|^authd_e2e$|a rotate whose ROTATE could not be written did not remove its own key and only that, or did not say what it left (F849, F854)
 SI10|^authd_e2e$|a rotate that got no reply kept a swapped .ek.next instead of the key it staged (F830)
 SI11|^authd_e2e$|a staged key that could not be put back was said to be kept and to hold the new key (F848)

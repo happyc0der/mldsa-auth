@@ -16,7 +16,7 @@ CL = "apps/authd/client_cli.c"
 M = {
     "KR1": [(CL, "    if (g_resolve_kept_next) {\n        authd_secret_free(pass, pass_len);\n",
              "    if (g_resolve_kept_next && 0) { /* MUTATION KR1 */\n        authd_secret_free(pass, pass_len);\n")],
-    "KR2": [(CL, "            g_resolve_kept_next = 1;\n",
+    "KR2": [(CL, "            g_resolve_kept_next = held ? 1 : 2;   /* V4-375 (F853): rotate says which */\n",
              "            g_resolve_kept_next = 0; /* MUTATION KR2 */\n")],
 }
 

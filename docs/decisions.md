@@ -24438,3 +24438,52 @@ e6bfe56.
 Counts: 941 mutations, 178 campaigns, 993 anchors; 852 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636 and F644 open); spec v1.133, 184 errata; 66 tests.
+
+## V4-375: what the hundred-and-fourteenth review found (F853 to F858), and a flaky bound (F859)
+
+**The hundred-and-fourteenth review** attacked V4-374 from a copy of the
+tree, built offline from the dependency cache as its brief now requires,
+against a real daemon on macOS and in a Linux container, with traps and
+mutants of its own. No key loss, lock-out, exposure or wrongful delete
+beyond what is recorded. Three Low, three Info. It broke no rule.
+
+- **F853 (Low).** The same mistake as F847 and F848 one line further on:
+  V4-374 corrected what the login says and not what the rotate around it
+  says next. The flag between them now carries the answer.
+- **F854 (Low).** F849 was fixed at three exits and tested at one. The
+  second has six states tested now, through the relay that stops the
+  client before it resets the connection; the third cannot be reached
+  from outside and is said to be untested.
+- **F855 (Low).** A step skipped as root says SKIP, and its PASS line
+  claims only what ran.
+- **F856 to F858 (Info).** A silent exit; the runbook and erratum 184
+  against the code; and V4-374's own F851 fix, which could stop a restage
+  it was meant to make safer.
+
+- **F859 (Low): V4-374 landed on a second attempt.** Its nightly was 192
+  of 193: the v93 job's final clean suite failed once on a timing bound
+  in `test_authd_cli` (1.5 s allowed for a 300 ms deadline). The job
+  passed when run again, with nothing changed. The bound is now 10 s
+  against a stand-in that holds for 30.
+
+**The pattern again.** F847, F848 and F853 are one defect found in three
+reviews: a message corrected where the review pointed, with the next
+message downstream left. After F853 every line that speaks of `.ek.next`
+after a restage was read against the restage's answer: the thirteen exits
+V4-374 changed, the rotate's stop, and nothing else prints after one.
+
+Campaign v209: SJ1 (rotate's last line), SJ2 to SJ4 and SJ7 (the unsent
+rotate), SJ5 and SJ8 (the exit where no session opens), SJ6 (a stale file with no name left).
+Re-anchored: v158's PO1, v177's KR2, v208's SI9.
+
+Checks. Hand controls on macOS under ASan: 148 runs over 147 mutants. The sweep of 140 (v209's first seven and every other mutant of `client_cli.c` and `keyfile.c`) killed 138 by the named check; v75 KC5 survived as it always does on one uid; and v208's SI9 was killed by a check other than the one it named, because the unsent-ROTATE steps added here run earlier and catch it first. SI9 now names that check, SJ8 was added for the one it used to name, and both were run and killed by name, with v82's six after the F859 change. In a Linux container, gcc and clang: both suites 100%, every v204 to v209 mutant named, Release builds of the daemon and client. gcc-16 at -O0 and -O2 on the changed C files: no warning. 66 of 66 on the plain, ASan and UBSan trees, 36 of 36 fuzz, 3 of 3 WebAssembly, build current, no residue. Not tested, and said in the rows: the ROTATE-not-built exit, real root, a second uid, and what V4-374 listed.
+
+V4-374 landed on its nightly's second attempt (F859): attempt 1 was 192 of 193, attempt 2 was 193 of 193 with nothing changed.
+
+Spec v1.134: erratum 185 (10.2). REPRODUCE cites V4-374's runs: CI
+46047834461 (16/16) and nightly 46047837857 (193/193) on
+011d4d4.
+
+Counts: 949 mutations, 179 campaigns, 1001 anchors; 859 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636 and F644 open); spec v1.134, 185 errata; 66 tests.
