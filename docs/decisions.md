@@ -24524,3 +24524,107 @@ REPRODUCE cites V4-375's runs: CI 46345109766 (16/16) and nightly
 Counts: 952 mutations, 180 campaigns, 1004 anchors; 867 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636 and F644 open); spec v1.134, 185 errata; 66 tests.
+
+## V4-377: what the hundred-and-sixteenth review found (F868 to F876)
+
+**The hundred-and-sixteenth review** was given a different brief. Five
+reviews running had attacked the client's key files during a rotation and
+were down to Info findings, so this one spent a third of its effort on
+V4-376's diff and two thirds on areas of its own choosing: what
+revocation, rotation and recovery do end to end for an operator who
+follows the runbook, and hostile peers and a full disk against a live
+daemon. The second came back sound (about 1,100 connections cut at ten
+stages; every write on a full volume refused, none answered OK without
+being recorded). The first found two Medium and two Low. It reported
+three small departures from its rules, none touching the repository.
+
+- **F868 (Medium): the leaked-key path existed on the wire and nowhere
+  else.** A rotation retires a key; it was documented, to operators and
+  to browser users, as the answer to a stolen copy. The flag that makes
+  it one could not be set by any shipped client, and even set it left
+  the thief's recovery codes. `authd_client rotate --key-leaked` now
+  sets it, the flagged rotation ends recovery codes as a revocation
+  does, and a plain rotation says what it leaves. The browser is left
+  with a truthful message and no control: that is a page design, and
+  the owner's.
+- **F870 (Medium), F869 (Low): the runbook's lost-device procedure.**
+  Its order could not be followed, and followed in the only order that
+  works it left a user with one device unable to come back by any
+  shipped tool, because revoking the device ends their recovery codes
+  (F164, chosen in V4-82) and nothing else enrols a user's device.
+  `authd_admin enroll-device` is that tool. It adds no power: the
+  administrative socket has always taken `ENROLL`.
+- **F871 (Low).** A ninth rule for sites: ask the daemon before acting
+  on a session.
+- **F872 (Low, open, the owner's).** The three list commands stop at 24.
+  Paging changes the local API; recommended, not done.
+- **F873 to F876 (Info).** The timeout check again (750 ms, five
+  tries); three labels off by one; a mutant that had become two; a test
+  state with no mutant of its own.
+
+**Why the earlier reviews did not find F868 and F870.** Each was scoped
+to the diff of the step before it. A scope that follows the last change
+finds what the last change broke, and after five rounds in one function
+it finds little. Every third review from here takes its second part from
+somewhere the register has been quiet.
+
+Campaign v211: SL1 (recovery codes after a flagged rotation), SL2 to SL4
+(the client's option and what it says), SL5 (`enroll-device`), SL6 (the
+deadline). Re-anchored: v70's RK1; v208's SI1 rewritten as one defect.
+
+Checks. Hand controls on macOS under ASan: 196 mutants (v211's six and every other mutant of `client_cli.c`, `authd_cli.c` and `localcli.c`, with those of `store.c` that touch rotation or are tested outside `test_authd_store`). 190 were killed by the named check in the sweep. Of the other six, v174's BZ1 is a Linux-only kill and is listed as one; and five (v165 SU2, v166 TS6, v59 GB9 and GB10, v69 SM1) were the sweep's own fault: it built `authd_admin` or `authd_client` for mutants whose named check runs the daemon. Run again against the daemon, all five were killed by name. Two `store.c` mutants whose test name is a pattern were left out of the sweep, which cannot target them; the nightly runs them. gcc-16 at -O0 and -O2 on the changed C files: no warning. 66 of 66 on the plain, ASan and UBSan trees, 36 of 36 fuzz, 3 of 3 WebAssembly, build current, no residue.
+
+**Linux, and what was not checked there.** In a Linux container on 30 November, gcc and clang: both suites 100%, v211's six and v210's three named, Release builds of the daemon, client and admin tool. In that run v70's RK1 and v158's PO1 printed no named failure line, though both are killed by name on macOS. They could not be run again: by 2 December the container image no longer existed on this machine, and making it again needs a download that was not this step's to make. Whether that was the script or Linux is not known. The nightly runs both campaigns on Linux and fails if either is not killed by name, and nothing lands before it is green. The same two days also emptied the directory that held every build tree's libsodium; the trees were reconfigured with it in a directory of its own and rebuilt, and the checks above that are not the sweep were run again after that.
+
+**Cryptanalysis watch, 2026-12-02: Anthropic's lattice papers of 30 November
+2026.** The owner asked whether "Galactic quasi-polynomial quantum
+algorithms for integral and module lattices" breaks this system. It does
+not. Read from the paper itself (the repository `anthropics/formal-math`,
+`lattices/papers/01-...pdf`), not from the coverage:
+
+- It is a quantum algorithm with an asymptotic bound, for module lattices
+  of small rank over power-of-two cyclotomic rings: quasi-polynomial in the
+  ring degree at fixed rank, and exponential in a power of the rank. The
+  abstract says the algorithms "are not practical for the parameter sets
+  of ML-KEM and ML-DSA". It gives no classical improvement.
+- Its own size estimates: for ML-KEM-512 some sampling instances have rank
+  over Z greater than 2^10400, and at rank 1024 one execution of one
+  circuit prepares about 2^840 copies of a quantum state. This system uses
+  ML-KEM-768 and ML-DSA-65, whose module ranks are larger, and the bound
+  grows with the rank.
+- For ML-DSA specifically: "The Module-SIS parameters of ML-DSA are not
+  treated", so nothing is claimed about forgery; and for the rounded
+  samples of all three ML-DSA parameter sets the paper says the first term
+  of its probability bound "exceeds 1", so its Module-LWE theorem says
+  nothing about key recovery at the real parameters either. What it does
+  cover is families that extend those parameter sets to growing ring
+  degree, which "are not part of the standards".
+- The other three papers are reductions among lattice problems.
+
+What it means here. Identity is ML-DSA-65: a forgery has to be made at the
+time of a login, so there is nothing to harvest. Session keys are hybrid
+X25519 and ML-KEM-768 (protocol spec 6.3), so recorded traffic is safe
+unless both fall; against a future quantum computer that leaves ML-KEM
+alone, and what a session carries is a login code that is good once, for
+sixty seconds. Nothing in SHA-3/SHAKE, HKDF, ChaCha20-Poly1305, Argon2id or
+the key envelope depends on lattices.
+
+What it does change is the margin: structured lattices of small rank now
+have a quasi-polynomial quantum algorithm in theory, and both post-quantum
+primitives here are of that family. **For the owner, not done:** the
+protocol fixes its algorithms by version (spec-v2), so replacing ML-DSA-65
+or ML-KEM-768 is a protocol version, which is the owner's. Recommended: no
+change now; decide, before a deployment that must last years, whether a
+v3 should carry a second, non-lattice signature beside ML-DSA (SLH-DSA is
+the standardized one; it costs signatures of several kilobytes more) the
+way the key exchange already carries X25519 beside ML-KEM. Checked from
+secondary sources only, not read here: that an independent review group
+and others reached the same conclusion about practicality.
+
+Spec v1.135: errata 186 (10.2) and 187 (13). REPRODUCE cites V4-376's runs:
+CI 46391716751 (16/16) and nightly 46391721587 (195/195) on
+63442fd.
+
+Counts: 958 mutations, 181 campaigns, 1010 anchors; 876 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636, F644 and F872 open); spec v1.135, 187 errata; 66 tests.

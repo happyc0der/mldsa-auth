@@ -3662,7 +3662,7 @@ try:
         e7, a7 = unsent("a stranger's file and the directory read-only", lambda: (swap_in(), ro()), rw)
         if kept7 != [STR] or a7 or "could not be moved aside" not in e7 or "it is not kept" in e7:
             print("LATE: an unsent rotate that could not move a stranger's file aside did not say so"); sys.exit(11)
-        # V4-376 (F862): F854's row called the state above "unreadable and
+        # V4-376 (F863): F854's row called the state above "unreadable and
         # read-only". This is that one: its own key, which it can neither
         # read nor move.
         kept7.clear()
@@ -4405,6 +4405,159 @@ if grep -q '^SWAP-SKIP-ROOT$' "$TMP/sw.txt"; then
 else
     echo "PASS: E2E: when .ek or the .pub cannot be written the accepted key goes back to .ek.next and is said to be there; when nothing can be written that is said, by rotate's last line too; an unsent rotate removes only its own key (F847, F848, F849, F853)"
 fi
+
+# V4-377 (F868, F870; the hundred-and-sixteenth review). Two things an
+# operator following the runbook could not do. (1) Rotate away from a stolen
+# key: a plain rotation retires the key and leaves everything the key
+# obtained -- a token, an unexchanged login code, recovery codes -- valid, so
+# the holder of the copy recovered onto a device of their own afterwards. The
+# wire has had a flag for this since the first version and no client set it.
+# (2) Bring back a user whose only device is gone: revoking it ends their
+# recovery codes, the site's sign-up says user-exists, enroll-operator says
+# role-mismatch, and no other tool enrolled a device.
+mkdir -p "$TMP/lk" "$TMP/lkA" "$TMP/lkB" "$TMP/lkC" && chmod 0700 "$TMP/lkA" "$TMP/lkB" "$TMP/lkC" || fail "could not set up the leaked-key leg"
+LK=0
+python3 - "$DAEMON" "$CLIENT" "$ADMIN" "$TMP" > "$TMP/lk.txt" 2>&1 <<'PYEOF' || LK=$?
+import base64, os, signal, socket, subprocess, sys, time
+daemon, client, admin, tmp = sys.argv[1:5]
+def freeport():
+    while True:
+        t = socket.socket(); t.bind(("127.0.0.1", 0)); p = t.getsockname()[1]; t.close()
+        if p not in (4002, 7462):
+            return p
+port = freeport()
+conf = tmp + "/lk.conf"
+with open(conf, "w") as f:
+    f.write(f"store_path = {tmp}/lk/store.sqlite3\nkey_path = {tmp}/su/server.ek\n"
+            f"key_passphrase_file = {tmp}/su/pass\nserver_id = authd\nlisten_port = {port}\n"
+            f"site_socket = {tmp}/lk-s.sock\nadmin_socket = {tmp}/lk-a.sock\n"
+            f"site_uids = {os.getuid()}\nadmin_uids = {os.getuid()}\n")
+dlog = open(tmp + "/lk.log", "w")
+dp = subprocess.Popen([daemon, "--config", conf], stdin=subprocess.DEVNULL, stdout=dlog, stderr=dlog)
+rc = 9
+def site(line):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(tmp + "/lk-s.sock")
+    s.sendall(line.encode() + b"\n"); s.settimeout(30)
+    b = b""
+    while not b.endswith(b"\n"):
+        ch = s.recv(4096)
+        if not ch: break
+        b += ch
+    s.close(); return b.decode().strip()
+def field(reply, name):
+    for w in reply.split():
+        if w.startswith(name + "="): return w[len(name) + 1:]
+    return None
+def keygen(d):
+    kg = subprocess.run([client, "keygen", "--dir", f"{tmp}/{d}", "--passphrase-file", tmp + "/opass"],
+                        capture_output=True, text=True)
+    h = kg.stdout.strip()
+    if kg.returncode != 0 or not h:
+        print("LEAK: keygen failed", kg.stderr); sys.exit(9)
+    img = open(f"{tmp}/{d}/{h}.pub", "rb").read()
+    return h, f"{tmp}/{d}/{h}.ek", f"{tmp}/{d}/{h}.pub", img[9 + img[8]:].hex()
+def cli(sub, h, ek, *more):
+    r = subprocess.run([client, sub, "--handle", h, "--key", ek, "--passphrase-file", tmp + "/opass",
+                        "--server-id", "authd", "--server-pub", tmp + "/d/server.pub", "--port", str(port), *more],
+                       capture_output=True, text=True, timeout=120)
+    return r.returncode, r.stdout.strip(), r.stderr
+def adm(*a):
+    r = subprocess.run([admin, a[0], "--socket", tmp + "/lk-a.sock", *a[1:]], capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stdout + r.stderr
+def codehex(c):
+    return base64.urlsafe_b64decode(c + "=" * (-len(c) % 4)).hex()
+try:
+    end = time.monotonic() + 30
+    while not os.path.exists(tmp + "/lk-s.sock"):
+        if dp.poll() is not None or time.monotonic() > end:
+            print("LEAK: the daemon did not start"); sys.exit(9)
+        time.sleep(0.05)
+    bob = b"bob".hex()
+    hA, ekA, pubA, pkA = keygen("lkA")
+    if not site(f"ENROLL user={bob} handle={hA.encode().hex()} pk={pkA} via=signup").startswith("OK"):
+        print("LEAK: enrolment failed"); sys.exit(9)
+
+    # ---- 1. what the holder of the key has, before the owner rotates -------
+    r, c0, e = cli("login", hA, ekA)
+    x0 = site(f"EXCHANGE code={codehex(c0)} state=") if r == 0 else ""
+    tok = field(x0, "token")
+    r1, c1, e1 = cli("login", hA, ekA)
+    codes = (field(site(f"RECOVERY-ISSUE user={bob} count=3"), "codes") or "").split(",")
+    if r != 0 or r1 != 0 or not tok or len(codes) != 3 or not site(f"VERIFY token={tok}").startswith("OK"):
+        print("LEAK: could not log in, exchange and mint codes before the rotation\n" + e + e1 + x0); sys.exit(9)
+
+    # A plain rotation: the key is retired and nothing else, and it says so.
+    rp, _, ep = cli("rotate", hA, ekA)
+    print("plain rotate: exit", rp); print(ep)
+    if rp != 0 or not site(f"VERIFY token={tok}").startswith("OK"):
+        print("LEAK: a plain rotation failed, or ended a token: this leg's canary"); sys.exit(9)
+    if "obtained with the old key are still valid" not in ep or "--key-leaked" not in ep:
+        print("LEAK: a plain rotation did not say what it leaves valid"); sys.exit(1)
+
+    # --key-leaked: everything the old key obtained ends.
+    rl, _, el = cli("rotate", hA, ekA, "--key-leaked")
+    print("rotate --key-leaked: exit", rl); print(el)
+    v = site(f"VERIFY token={tok}")
+    x1 = site(f"EXCHANGE code={codehex(c1)} state=")
+    u = site(f"RECOVERY-USE user={bob} code={codes[0]}")
+    print("after it: VERIFY", v.split()[0:2], "EXCHANGE", x1.split()[0:2], "RECOVERY-USE", u.split()[0:2])
+    if rl != 0 or "--key-leaked: the daemon ended" not in el:
+        print("LEAK: rotate --key-leaked failed or did not say what it ended"); sys.exit(1)
+    if not v.startswith("ERR") or not x1.startswith("ERR"):
+        print("LEAK: after rotate --key-leaked a token or a login code from the old key still worked"); sys.exit(1)
+    if not u.startswith("ERR code=invalid"):
+        print("LEAK: after rotate --key-leaked a recovery code minted before it still recovered"); sys.exit(1)
+    r, c2, e = cli("login", hA, ekA)
+    if r != 0 or not site(f"EXCHANGE code={codehex(c2)} state=").startswith("OK"):
+        print("LEAK: the device does not log in with its new key after rotate --key-leaked\n" + e); sys.exit(1)
+    ru, _, eu = cli("login", hA, ekA, "--key-leaked")
+    if ru != 2:
+        print("LEAK: login took --key-leaked (exit", ru, ")"); sys.exit(1)
+
+    # ---- 2. the runbook's lost-device order, and the way back --------------
+    for step in (("disable-user", "--user", "bob", "--reason", "lost"),
+                 ("revoke-device", "--handle", hA, "--reason", "lost"),
+                 ("enable-user", "--user", "bob")):
+        ra, oa = adm(*step)
+        if ra != 0:
+            print("LEAK: authd_admin", step[0], "failed\n" + oa); sys.exit(9)
+    r, _, e = cli("login", hA, ekA)
+    if r == 0:
+        print("LEAK: the revoked device still logs in"); sys.exit(9)
+    hB, ekB, pubB, pkB = keygen("lkB")
+    rb, ob = adm("enroll-device", "--user", "bob", "--handle", hB, "--pub", pubB, "--label", "replacement")
+    print("enroll-device: exit", rb); print(ob)
+    r, c3, e = cli("login", hB, ekB)
+    x3 = site(f"EXCHANGE code={codehex(c3)} state=") if r == 0 else ""
+    if rb != 0 or r != 0 or field(x3, "user") != bob or field(x3, "role") != "user":
+        print("LEAK: enroll-device did not give the user a device that logs in as them\n" + e + x3); sys.exit(2)
+    # Not an operator's: that is enroll-operator's, and the daemon says so.
+    hC, ekC, pubC, pkC = keygen("lkC")
+    ro, oo = adm("enroll-operator", "--user", "root1", "--handle", hC, "--pub", pubC)
+    hD, ekD, pubD, pkD = keygen("lkC")
+    rd, od = adm("enroll-device", "--user", "root1", "--handle", hD, "--pub", pubD)
+    print("enroll-device for an operator: exit", rd); print(od)
+    if ro != 0 or rd != 1 or "role-mismatch" not in od:
+        print("LEAK: enroll-device enrolled a device for an operator, or did not say role-mismatch"); sys.exit(2)
+    print("LEAK: resolved"); rc = 0
+except SystemExit:
+    raise
+except Exception as e:
+    print(f"LEAK: the test itself failed: {e!r}"); rc = 9
+finally:
+    dp.send_signal(signal.SIGTERM)
+    try: dp.wait(10)
+    except subprocess.TimeoutExpired: dp.kill(); dp.wait()
+sys.exit(rc)
+PYEOF
+case "$LK" in
+0) ;;
+1) cat "$TMP/lk.txt"; fail "a rotation away from a leaked key left what the old key obtained valid, or the client did not say which rotation does what (F868)" ;;
+2) cat "$TMP/lk.txt"; fail "authd_admin enroll-device did not give a user whose device was revoked a way back, or enrolled an operator's (F870)" ;;
+*) cat "$TMP/lk.txt"; fail "the leaked-key test could not be made (exit $LK): this says nothing about F868" ;;
+esac
+echo "PASS: E2E: rotate --key-leaked ends the old key's token, its unexchanged login code and the user's recovery codes; a plain rotation ends none and says so (F868)"
+echo "PASS: E2E: after disable, revoke and enable, authd_admin enroll-device gives the user a device that logs in; an operator's is refused (F870)"
 
 # V4-371 (F827): the two passphrase scans again, over everything the legs
 # since the first scan wrote.

@@ -655,6 +655,13 @@ typedef struct {
      * pretending the proxy was a Unix client. tests/caddy_proxy.sh puts a real
      * Caddy in front of the daemon and drives it with this. */
     int ws;
+    /* V4-377 (F868): rotate only. The key being replaced is believed to be
+     * in someone else's hands, so the daemon is asked to end what that key
+     * obtained: its tokens, its unexchanged login codes and the user's
+     * unused recovery codes (ROTATE flags bit 0; spec 10.2). No client set
+     * the bit, and the runbook told an operator that a plain rotation was
+     * the answer to a stolen copy. */
+    int key_leaked;
 } client_args_t;
 
 static int parse_client_args(int argc, char **argv, const char *prog, const char *sub,
@@ -680,6 +687,7 @@ static int parse_client_args(int argc, char **argv, const char *prog, const char
         else if (strcmp(argv[i], "--port") == 0 && has)            { port_s = argv[++i]; }
         else if (strcmp(argv[i], "--proxy-v2") == 0)               { a->proxy_v2 = 1; }
         else if (strcmp(argv[i], "--ws") == 0)                     { a->ws = 1; }
+        else if (strcmp(argv[i], "--key-leaked") == 0 && strcmp(sub, "rotate") == 0) { a->key_leaked = 1; }
         else { return unexpected(prog, sub, argv[i]); }
     }
     uint64_t port = 0;
@@ -1629,7 +1637,9 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
     size_t n = 0, m = 0;
     rc = EX_FAIL;
 
-    const cc_status_t bs = cc_rotate_build(cs.cc, &new_kp, 0u, tx, sizeof tx, &n);
+    const cc_status_t bs = cc_rotate_build(cs.cc, &new_kp,
+                                           a.key_leaked ? (uint8_t)AUTHMSG_FLAG_ROTATE_DROP_TOKENS : (uint8_t)0u,
+                                           tx, sizeof tx, &n);
     mldsa_keypair_free(&old_kp);   /* both signatures are made */
     mldsa_keypair_free(&new_kp);
     if (bs != CC_OK) {
@@ -1798,6 +1808,17 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
         printf("%s\n", a.key_path);
         fprintf(stderr, "%s rotate: %s now holds the new key; the old one no longer "
                         "authenticates\n", prog, a.key_path);
+        if (a.key_leaked) {
+            fprintf(stderr, "%s rotate: --key-leaked: the daemon ended this device's tokens and its "
+                            "unexchanged login codes, and this user's unused recovery codes. Log in "
+                            "again, and mint new recovery codes\n", prog);
+        } else {
+            /* F868: said every time, because the rotation that needs it is
+             * the one whose operator does not know to ask. */
+            fprintf(stderr, "%s rotate: tokens and recovery codes obtained with the old key are still "
+                            "valid. If the old key may be in someone else's hands, rotate again with "
+                            "--key-leaked, or have the device revoked\n", prog);
+        }
         rc = EX_OK;
     }
 out:
@@ -1817,7 +1838,7 @@ static void client_usage(const char *prog)
             "            [--state S] [--proxy-v2] [--ws]\n"
             "  %s rotate --handle H --key H.ek (--passphrase-file PATH | --passphrase-prompt)\n"
             "            --server-id ID --server-pub server.pub (--unix PATH | --port N)\n"
-            "            [--state S] [--proxy-v2] [--ws]\n"
+            "            [--state S] [--proxy-v2] [--ws] [--key-leaked]\n"
             "\n"
             "keygen prints the new device handle on stdout; login prints the login code as\n"
             "base64url, for pasting into the site's form. rotate replaces this device's key\n"
@@ -1825,6 +1846,10 @@ static void client_usage(const char *prog)
             "sent, and renamed over <key> only when the daemon acknowledges. If a rotation\n"
             "is interrupted, the next login or rotate asks the daemon which key is live and\n"
             "finishes the job; nothing is ever deleted on a guess.\n"
+            "A rotation retires the old key and nothing else: tokens and recovery codes that\n"
+            "were obtained with it stay valid. rotate --key-leaked asks the daemon to end\n"
+            "this device's tokens and unexchanged login codes and this user's unused recovery\n"
+            "codes as well; use it when a copy of the old key may be in someone else's hands.\n"
             "--unix reaches the proxy-facing socket, which speaks WebSocket; --port is the\n"
             "raw loopback listener an operator reaches through an SSH tunnel. Add --proxy-v2\n"
             "when the daemon's proxy_protocol is v2 -- normally a TLS proxy supplies that\n"

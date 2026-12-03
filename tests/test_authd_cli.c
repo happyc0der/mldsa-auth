@@ -1297,9 +1297,12 @@ static void test_localcli_robustness(void)
        * second failed it (run 46047837857, attempt 1). It holds for 30 s
        * now and is killed below; a call that waits for it still fails. */
       /* V4-376 (F860): and the 10 s bound that replaced it passed a
-       * deadline twenty times too long. The bound is 1.5 s again, and the
-       * call is made up to three times: one stalled runner does not fail
-       * it, a deadline that is wrong fails all three. */
+       * deadline twenty times too long. The bound was 1.5 s again, and the
+       * call made up to three times: one stalled runner does not fail
+       * it, a deadline that is wrong fails all three. V4-377 (F873): 1.5 s
+       * still passed a deadline four times too long (1.2 s). It is 750 ms
+       * and five tries: two and a half times the deadline, and a runner
+       * has to stall five times running to fail it. */
       localcli_status_t st = LOCALCLI_OK;
       uint64_t took = 0;
       int tries = 0;
@@ -1313,8 +1316,8 @@ static void test_localcli_robustness(void)
           took = net_now_ms() - t0;
           (void)kill(pid, SIGKILL); (void)waitpid(pid, &ws, 0); (void)close(l2);
           tries++;
-      } while (tries < 3 && st == LOCALCLI_ERR_TIMEOUT && took >= 1500u);
-      CHECK(st == LOCALCLI_ERR_TIMEOUT && took >= 250u && took < 1500u,
+      } while (tries < 5 && st == LOCALCLI_ERR_TIMEOUT && took >= 750u);
+      CHECK(st == LOCALCLI_ERR_TIMEOUT && took >= 250u && took < 750u,
             "localcli: a daemon that never answers is a TIMEOUT at the deadline"); }
 
     /* Spec 8's 8192-byte line cap, LF included, from both sides (V4-55). A

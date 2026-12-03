@@ -528,7 +528,7 @@ int main(void) {
                       fsize(rd) == 4 && fsize(rs) == -1,
                   "restage: with a hundred stale files kept already, one more does not stop the staged bytes being written (F858)");
             (void)unlink(as);
-            /* V4-376 (F863): ... and when those bytes cannot be written,
+            /* V4-376 (F864): ... and when those bytes cannot be written,
              * the stale file is still there: it goes only by being written
              * over. */
             for (int i = 1; i < KEYFILE_ASIDE_NAMES; i++) {
@@ -544,7 +544,7 @@ int main(void) {
                 snprintf(nm, sizeof nm, "%s.%d", rd, i);
                 (void)unlink(nm); }
             CHECK(r10 != KEYFILE_OK && fsize(rs) == 22 && fsize(nx) == 17 && as[0] == '\0' && fsize(rd) == 4,
-                  "restage: a stale file with no name left for it is still there when the staged bytes cannot be written (F863)");
+                  "restage: a stale file with no name left for it is still there when the staged bytes cannot be written (F864)");
             (void)unlink(rs); (void)unlink(rd);
             F817_PUT(nx, buf, bl); }
           int made = 0;

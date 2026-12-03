@@ -2193,6 +2193,40 @@ static void test_codes_outlive(void)
       h_stop(&d); }
 }
 
+/* V4-377, F868: a rotation that drops tokens (the key leaked) ends the
+ * user's unused recovery codes too; one that keeps tokens leaves them. */
+static void test_leaked_rotation_ends_codes(void)
+{
+    h_daemon_t d;
+    mldsa_keypair_t kp, kp2, kp3;
+    CHECK(h_start(&d, g_dir, "rotcodes.sqlite3", 1) == 0, "rotcodes: daemon starts");
+    enroll_direct(&d, HANDLE1, sizeof HANDLE1, &kp);
+    CHECK(mldsa_keypair_generate(&kp2) == 0 && mldsa_keypair_generate(&kp3) == 0, "rotcodes: two new keys");
+    int fd = h_dial_unix(d.site_path);
+    static char req[9000], resp[16384];
+    char uh[160], c1[BASE32_CODE_CHARS + 1u], c2[BASE32_CODE_CHARS + 1u];
+    hx(uh, sizeof uh, U1, sizeof U1);
+    snprintf(req, sizeof req, "RECOVERY-ISSUE user=%s count=2", uh);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK codes="), "rotcodes: codes issued");
+    nth_code(resp, 0u, c1); nth_code(resp, 1u, c2);
+    static const uint8_t HS1[STORE_HSID_BYTES] = { 21 }, HS2[STORE_HSID_BYTES] = { 22 };
+    CHECK(store_rotate_key(d.store, HANDLE1, sizeof HANDLE1, kp2.public_key, kp.public_key,
+                           HS1, sizeof HS1, 0, d.app.now_unix, NULL, NULL) == STORE_OK,
+          "rotcodes: the key rotates, keeping tokens");
+    snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", uh, c1);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK ticket="),
+          "rotcodes: a recovery code still recovers after a rotation that keeps tokens -- the canary");
+    CHECK(store_rotate_key(d.store, HANDLE1, sizeof HANDLE1, kp3.public_key, kp2.public_key,
+                           HS2, sizeof HS2, 1, d.app.now_unix, NULL, NULL) == STORE_OK,
+          "rotcodes: the key rotates again, dropping tokens (it leaked)");
+    snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", uh, c2);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "ERR code=invalid"),
+          "rotcodes: a recovery code from before a token-dropping rotation no longer recovers (F868)");
+    (void)close(fd);
+    mldsa_keypair_free(&kp); mldsa_keypair_free(&kp2); mldsa_keypair_free(&kp3);
+    h_stop(&d);
+}
+
 /* V4-82, F164 (the owner's choice): revoking a device ends its user's unused
  * recovery codes -- a thief's generation minted on a stolen device with them. */
 static void test_revoke_ends_codes(void)
@@ -3471,6 +3505,7 @@ int main(void)
     test_issued_before_outlives();
     test_codes_outlive();
     test_revoke_ends_codes();
+    test_leaked_rotation_ends_codes();
     test_store_write_failure();
     test_store_read_failure();
     test_login_code_not_stored();

@@ -1,0 +1,6 @@
+SL1|^test_authd_localapi$|rotcodes: a recovery code from before a token-dropping rotation no longer recovers (F868)
+SL2|^authd_e2e$|a rotation away from a leaked key left what the old key obtained valid, or the client did not say which rotation does what (F868)
+SL3|^authd_e2e$|a rotation away from a leaked key left what the old key obtained valid, or the client did not say which rotation does what (F868)
+SL4|^authd_e2e$|a rotation away from a leaked key left what the old key obtained valid, or the client did not say which rotation does what (F868)
+SL5|^authd_e2e$|authd_admin enroll-device did not give a user whose device was revoked a way back, or enrolled an operator's (F870)
+SL6|^test_authd_cli$|localcli: a daemon that never answers is a TIMEOUT at the deadline

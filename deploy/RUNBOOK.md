@@ -645,7 +645,7 @@ code). The result is `build-wasm/web/mldsa_client.{mjs,wasm}`, about 300 KB toge
 The page runs the client; **your site** decides who may have an account and
 turns a login code into a session. `examples/site-node/server.mjs` is a
 complete reference — `node:http`, no dependencies — and it is what the tests
-drive in a real browser. Use it, or hold your own site to the same eight rules:
+drive in a real browser. Use it, or hold your own site to the same nine rules:
 
 1. **A fresh `state` per login**, kept in the visitor's server-side session and
    put in the WebSocket URL; `EXCHANGE` must present it (spec §7.1, Req 5), so a
@@ -673,6 +673,16 @@ drive in a real browser. Use it, or hold your own site to the same eight rules:
    Refuse API requests whose `Sec-Fetch-Site` is present and is neither
    `same-origin` nor `none`, before making a session, and have your proxy
    pass the header through (audit F216).
+9. **Ask the daemon before you act on a session.** A session in your table
+   says who logged in, not who may still act: `VERIFY` the session's token
+   before anything that needs a logged-in person, and end the session when
+   the daemon refuses it. You may remember a good answer for at most 30
+   seconds (spec §8). Without this, step 20's "stops logging in at once" is
+   true of new logins only, and a disabled user keeps the session they have.
+   The reference site asks at `/api/me`, and each of its actions is itself
+   a request to the daemon; what
+   `/api/session` reports as `user` is what its table holds, for the page to
+   display, and is not a check (audit F871).
 
 The reference site, installed and started as the site's user:
 
@@ -922,7 +932,20 @@ authd_client login --handle <handle> --key ~/.mldsa/<handle>.ek \
 
 The login prints a code under the **new** key. The old key is now refused:
 the daemon retires it when it acknowledges the rotation, so a copy of the old
-`.ek` file — a backup, a stolen laptop's disk — no longer logs in. A rotation
+`.ek` file — a backup, a stolen laptop's disk — no longer logs in.
+
+**That is all a plain rotation ends.** A token the old key obtained stays
+valid until it expires, a login code not yet exchanged still becomes a token,
+and recovery codes minted while the old key worked still recover the account
+onto a new device. If a copy of the old key may be in someone else's hands,
+rotate with `--key-leaked` added to the command above (since V4-377): the
+daemon then ends this device's tokens and unexchanged login codes and the
+user's unused recovery codes with the old key. Log in again afterwards and
+mint new recovery codes. Revoking the device (step 21) ends the same things
+and the device with them. The browser's account page rotates without that
+flag: for a browser key that may have leaked, revoke the device.
+
+A rotation
 interrupted between the two (the laptop sleeps, the tunnel drops) is finished
 by the next `login` or `rotate`, which asks the daemon which key is live.
 
@@ -1017,13 +1040,34 @@ spaces.
 sudo authd_admin enable-user --socket /run/mldsa-authd/admin.sock --user you
 ```
 
-The user's devices log in again. If the device itself was lost, enable the
-user only after they have enrolled a new device, or recovered with a recovery
-code, and the lost one has been revoked: enabling a user re-enables every device they
-had. `authd_admin list-devices` shows the user's handles, and
+The user's devices log in again: enabling a user re-enables every device
+they had. If a device itself was lost, **revoke it first, then enable**.
+`authd_admin list-devices` shows the user's handles, and
 `authd_admin revoke-device --socket /run/mldsa-authd/admin.sock --handle HANDLE --reason lost-laptop`
 revokes one of them and leaves the others; for an operator's device it is the
-only way (spec §10.3).
+only way (spec §10.3). Nothing can be enrolled or recovered for a user while
+they are disabled (`user-disabled`), so the order is revoke, enable, and only
+then a new device. (This section said to enrol the new device before
+enabling, until V4-377; that order cannot be followed.)
+
+**Revoking a device ends the user's unused recovery codes** (spec §10.3): a
+code minted on the lost device would otherwise outlive it. A user with
+another device logs in on it and mints new ones. A user whose only device is
+the one revoked has no code that works and no device, and the site's sign-up
+answers `user-exists`. The way back is for you to enrol their new device:
+they run `authd_client keygen` (or the site's enrolment page) and send you
+the `.pub` file, you check with them, out of band, that it is theirs, and run
+`authd_admin enroll-device --socket /run/mldsa-authd/admin.sock --user USER --handle HANDLE --pub HANDLE.pub`
+(since V4-377). It is for accounts of role `user`; an operator's device is
+`enroll-operator`. It makes the account if there is none of that name, so
+look with `list-devices` first. Wrong recovery codes count toward a one-hour
+lock on recovery for that user, so tell them not to try the old ones.
+
+`list-users`, `list-devices` and `audit-tail` answer at most 24 entries. Past
+that, `list-users` and `list-devices` are refused `too-many` and `audit-tail`
+shows the newest 24; revoked devices count. Until those commands can page
+(audit F872, open), `disable-user` still works on a user you cannot list, and
+the store's `devices` table can be read from a backup with `sqlite3`.
 
 ## 22. Upgrade
 

@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.134, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375)
+# mldsa-authd — deployment specification (v1.135, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -985,7 +985,13 @@ by the schema rather than asserted. What the paragraph above describes is a
 a different thing, and the reason the probe exists.
 
 Tokens survive rotation (they are bound to the handle) unless `flags` bit 0 is
-set, which is the "I think this key leaked" path.
+set, which is the "I think this key leaked" path. With the bit set the daemon
+also spends the handle's unexchanged login codes (erratum 63) and ends the
+user's unused recovery codes, marked `rotated-key` and never deleted, as a
+device revocation does (erratum 186): whoever held the old key could have
+minted a generation with it. `authd_client rotate --key-leaked` sets the bit;
+without that option it does not, and says after a rotation that tokens and
+recovery codes obtained with the old key are still valid.
 
 ### 10.3 Revocation and recovery
 
@@ -1264,9 +1270,12 @@ should be destroyed once the new file is verified.
 ## 13. Command-line interfaces
 
 `authd_admin`: `init`, `keygen-server`, `migrate-key`, `rewrap`,
-`enroll-operator`, `disable-user`, `enable-user`, `revoke-device`, `list-users`,
+`enroll-operator`, `enroll-device`, `disable-user`, `enable-user`, `revoke-device`, `list-users`,
 `list-devices`, `audit-tail`, `audit-verify`, `pseudonym`, `backup`,
-`--check-config`. `revoke-device` (erratum 118) sends `REVOKE-DEVICE` to the
+`--check-config`. `enroll-device` (erratum 187) sends `ENROLL … via=site` to the
+administrative socket for a device of a user-role account, with the checks
+`enroll-operator` makes of its arguments; like any `via=site` enrollment it
+creates the user if there is none. `revoke-device` (erratum 118) sends `REVOKE-DEVICE` to the
 administrative socket, the only one that revokes an operator's device
 (§10.3), and requires `--reason`. `pseudonym` is offline like `audit-verify` and prints the
 `idh=` a daemon with `log_identities = hashed` writes for one identifier (§15).
@@ -2998,3 +3007,10 @@ From the defensive review of the reference site:
 | # | § | Change | Why |
 |---|---|---|---|
 | 185 | 10.2 | Erratum 184's rule has one exception: a rotation whose freshly sealed `.ek.next` does not open again removes it by name. What is moved aside by that rule can be the rotation's own staged key, when the file could no longer be read; and a file under the restage's temporary name is removed, not moved aside, once a hundred such files are kept | Erratum 184 stated the rule without the exit the code leaves out, and described what is moved aside only as someone else's file (F857); moving a stale file aside with no name left for it stopped the staged key being written (F858) |
+
+### Revision v1.135 (V4-377)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 186 | 10.2 | A `ROTATE` with `flags` bit 0 also ends the user's unused recovery codes (`used_from='rotated-key'`); `authd_client rotate --key-leaked` sets the bit, and a rotation without it says what it leaves valid | The bit was the stated path for a leaked key and no client could set it; with it set, a generation of recovery codes minted by the key's other holder still recovered the account onto a device of theirs (F868) |
+| 187 | 13 | `authd_admin enroll-device`: `ENROLL … via=site` on the administrative socket | A user whose only device was revoked had lost their recovery codes with it (erratum 65) and no shipped tool could enrol a device for a user-role account (F870) |

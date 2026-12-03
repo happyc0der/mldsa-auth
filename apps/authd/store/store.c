@@ -1965,6 +1965,28 @@ store_status_t store_rotate_key(store_t *s,
         }
         sqlite3_finalize(dt);
         if (r != STORE_OK) { tx_rollback(s); return r; }
+        /* V4-377 (F868): and the user's unused recovery codes, as revoking
+         * the device ends them (F164) and for the same reason: whoever held
+         * the leaked key could log in with it and mint a generation, and
+         * recover with it after this rotation -- the thief enrolled a
+         * device of their own that way, on a user whose key had been
+         * rotated "because it leaked". Marked, never deleted; the owner
+         * mints new codes after logging in with the new key. */
+        sqlite3_stmt *rq = NULL;
+        if (sqlite3_prepare_v2(s->db,
+                "UPDATE recovery_codes SET used_at=?2, used_from='rotated-key'"
+                " WHERE used_at IS NULL AND user_id=(SELECT user_id FROM devices WHERE handle=?1);",
+                -1, &rq, NULL) != SQLITE_OK) {
+            tx_rollback(s);
+            return STORE_ERR_DB;
+        }
+        if (sqlite3_bind_blob(rq, 1, handle, (int)handle_len, SQLITE_TRANSIENT) != SQLITE_OK ||
+            sqlite3_bind_int64(rq, 2, now) != SQLITE_OK ||
+            sqlite3_step(rq) != SQLITE_DONE) {
+            r = STORE_ERR_DB;
+        }
+        sqlite3_finalize(rq);
+        if (r != STORE_OK) { tx_rollback(s); return r; }
     }
 
     /* The audit row carries the user, like device-enroll does: spec 15 wants

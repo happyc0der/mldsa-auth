@@ -60,7 +60,7 @@ action('rotate', async () => {
   } catch (e) {
     throw new Error((e?.message ?? String(e)) + (events.length ? ` (${events.join('; ')})` : ''));
   }
-  report(true, 'Rotated: this device has a new key, and the old one no longer authenticates');
+  report(true, 'Rotated: this device has a new key, and the old one no longer authenticates. Sessions and recovery codes from before are unchanged: if the old key may have been copied, ask for this device to be revoked');
 });
 action('codes', async () => {
   const passphrase = secret('passphrase');

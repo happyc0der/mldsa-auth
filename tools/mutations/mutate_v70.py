@@ -32,9 +32,13 @@ CLI = "apps/authd/client_cli.c"
 LA = "apps/authd/localapi.c"
 
 M = {
-    "RK1": [(CLI, """    const cc_status_t bs = cc_rotate_build(cs.cc, &new_kp, 0u, tx, sizeof tx, &n);
+    "RK1": [(CLI, """    const cc_status_t bs = cc_rotate_build(cs.cc, &new_kp,
+                                           a.key_leaked ? (uint8_t)AUTHMSG_FLAG_ROTATE_DROP_TOKENS : (uint8_t)0u,
+                                           tx, sizeof tx, &n);
 """,
-                  """    const cc_status_t bs = cc_rotate_build(cs.cc, &new_kp, 0u, tx, sizeof tx, &n);
+                  """    const cc_status_t bs = cc_rotate_build(cs.cc, &new_kp,
+                                           a.key_leaked ? (uint8_t)AUTHMSG_FLAG_ROTATE_DROP_TOKENS : (uint8_t)0u,
+                                           tx, sizeof tx, &n);
     { char pv[PATH_MAX + 8]; FILE *pf; /* MUTATION RK1: the old key, raw, "in case" */
       const int pvn = snprintf(pv, sizeof pv, "%s.prev", a.key_path);
       if (pvn > 0 && (size_t)pvn < sizeof pv && old_kp.secret_key != NULL && (pf = fopen(pv, "wb")) != NULL) {

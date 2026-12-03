@@ -785,7 +785,10 @@ static int cli_id_in_bounds(const char *v)
     return n >= 1u && n <= AUTHD_CLI_ID_MAX;
 }
 
-static int cmd_enroll_operator(int argc, char **argv, const char *prog)
+/* V4-377 (F870): one body for enroll-operator and enroll-device. `sub` is
+ * the subcommand and `cmd` the line it sends: ENROLL-OPERATOR, or ENROLL for
+ * a device of an existing user-role account. */
+static int cmd_enroll(int argc, char **argv, const char *prog, const char *sub, const char *cmd)
 {
     const char *sock = NULL, *user = NULL, *handle = NULL, *pubpath = NULL, *label = NULL;
     for (int i = 2; i < argc; i++) {
@@ -795,24 +798,24 @@ static int cmd_enroll_operator(int argc, char **argv, const char *prog)
         else if (strcmp(argv[i], "--handle") == 0 && has) { handle = argv[++i]; }
         else if (strcmp(argv[i], "--pub") == 0 && has)    { pubpath = argv[++i]; }
         else if (strcmp(argv[i], "--label") == 0 && has)  { label = argv[++i]; }
-        else { return unexpected(prog, "enroll-operator", argv[i]); }
+        else { return unexpected(prog, sub, argv[i]); }
     }
     if (sock == NULL || user == NULL || handle == NULL || pubpath == NULL) {
-        return need(prog, "enroll-operator",
+        return need(prog, sub,
                     "--socket PATH --user ID --handle H --pub H.pub [--label TEXT]");
     }
     /* F344: this subcommand reads its own arguments, and F300's bounds
      * never reached it: an empty user, or one with a byte the daemon
      * refuses, was sent and answered `malformed`. */
     if (!cli_id_in_bounds(user)) {
-        fprintf(stderr, "%s enroll-operator: --user is 1 to %u bytes of printable ASCII\n", prog,
+        fprintf(stderr, "%s %s: --user is 1 to %u bytes of printable ASCII\n", prog, sub,
                 (unsigned)AUTHD_CLI_ID_MAX);
         return EX_USAGE;
     }
     const uint8_t *hid = NULL;
     size_t hid_len = 0;
     if (demo_parse_id(handle, &hid, &hid_len) != 0) {
-        return need(prog, "enroll-operator", "--handle must be 1-64 of [A-Za-z0-9._-]");
+        return need(prog, sub, "--handle must be 1-64 of [A-Za-z0-9._-]");
     }
     /* The handle on the command line is the authority, and the file must AGREE
      * with it: demo_keys_load_public compares the id embedded in the MLDSAPK1
@@ -825,11 +828,11 @@ static int cmd_enroll_operator(int argc, char **argv, const char *prog)
     uint8_t pk[MLDSA_PUBLIC_KEY_BYTES];
     const demo_keys_status_t ps = demo_keys_load_public(pubpath, hid, hid_len, pk);
     if (ps != DEMO_KEYS_OK) {
-        return failed(prog, "enroll-operator", pubpath, demo_keys_status_name(ps));
+        return failed(prog, sub, pubpath, demo_keys_status_name(ps));
     }
     char *pk_hex = (char *)malloc(2u * sizeof pk + 1u);
     if (pk_hex == NULL) {
-        return failed(prog, "enroll-operator", pubpath, "allocation-failed");
+        return failed(prog, sub, pubpath, "allocation-failed");
     }
     hexify(pk_hex, pk, sizeof pk);
 
@@ -837,7 +840,7 @@ static int cmd_enroll_operator(int argc, char **argv, const char *prog)
     char user_hex[2u * 64u + 1u], handle_hex[2u * 64u + 1u], label_hex[2u * 64u + 1u];
     if (strlen(user) > 64u || strlen(handle) > 64u || (label != NULL && strlen(label) > 64u)) {
         free(pk_hex);
-        fprintf(stderr, "%s enroll-operator: user, handle and label are at most 64 bytes\n", prog);
+        fprintf(stderr, "%s %s: user, handle and label are at most 64 bytes\n", prog, sub);
         return EX_USAGE;
     }
     hexify(user_hex, user, strlen(user));
@@ -847,9 +850,29 @@ static int cmd_enroll_operator(int argc, char **argv, const char *prog)
                            user_hex, handle_hex, pk_hex, label_hex);
     free(pk_hex);
     if (n < 0 || (size_t)n >= sizeof args) {
-        return failed(prog, "enroll-operator", pubpath, "request-too-long");
+        return failed(prog, sub, pubpath, "request-too-long");
     }
-    return local_call(prog, "enroll-operator", sock, "ENROLL-OPERATOR", args);
+    return local_call(prog, sub, sock, cmd, args);
+}
+
+static int cmd_enroll_operator(int argc, char **argv, const char *prog)
+{
+    return cmd_enroll(argc, argv, prog, "enroll-operator", "ENROLL-OPERATOR");
+}
+
+/* V4-377 (F870): a device for an EXISTING user of role `user`, enrolled by
+ * the operator from the device's .pub: `ENROLL ... via=site` on the
+ * administrative socket, which the daemon has always taken there. Without
+ * it, a user whose only device was revoked (which ends their recovery codes,
+ * F164) had no way back that the runbook or this tool offered: the site's
+ * sign-up answers user-exists, and enroll-operator answers role-mismatch.
+ * The daemon refuses an operator (role-mismatch) and a disabled user, as it
+ * does for a site. It does NOT refuse a user that does not exist: via=site
+ * creates one, here as there, so a mistyped --user makes an account. The
+ * usage text and the runbook say to look with list-devices first. */
+static int cmd_enroll_device(int argc, char **argv, const char *prog)
+{
+    return cmd_enroll(argc, argv, prog, "enroll-device", "ENROLL");
 }
 
 /* An absolute path with its empty, `.` and `..` segments taken out, as the
@@ -1301,6 +1324,9 @@ static void admin_usage(const char *prog)
             "  %s rewrap          --id ID --in OLD.ek --out NEW.ek\n"
             "                     --old-passphrase-file A --new-passphrase-file B\n"
             "  %s enroll-operator --socket S --user ID --handle H --pub H.pub [--label TEXT]\n"
+            "  %s enroll-device   --socket S --user ID --handle H --pub H.pub [--label TEXT]\n"
+            "                     (a device for a user-role account; creates the user if\n"
+            "                      there is none, so check with list-devices first)\n"
             "  %s disable-user    --socket S --user ID --reason TEXT\n"
             "  %s enable-user     --socket S --user ID\n"
             "  %s revoke-device   --socket S --handle H --reason TEXT\n"
@@ -1322,7 +1348,7 @@ static void admin_usage(const char *prog)
             "Passphrases are FILES (mode 0600, owned by you). There is no prompt and no\n"
             "environment variable: argv and the environment are readable by other processes.\n"
             "Exit: 0 ok, 1 operation failed, 2 usage, 3 configuration.\n",
-            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 static int admin_dispatch(int argc, char **argv, const char *prog);
@@ -1360,6 +1386,7 @@ static int admin_dispatch(int argc, char **argv, const char *prog)
     if (strcmp(sub, "migrate-key") == 0)    { return cmd_migrate_key(argc, argv, prog); }
     if (strcmp(sub, "rewrap") == 0)         { return cmd_rewrap(argc, argv, prog); }
     if (strcmp(sub, "enroll-operator") == 0){ return cmd_enroll_operator(argc, argv, prog); }
+    if (strcmp(sub, "enroll-device") == 0)  { return cmd_enroll_device(argc, argv, prog); }
     if (strcmp(sub, "backup") == 0)         { return cmd_backup(argc, argv, prog); }
     if (strcmp(sub, "audit-verify") == 0)   { return cmd_audit_verify(argc, argv, prog); }
     if (strcmp(sub, "pseudonym") == 0)      { return cmd_pseudonym(argc, argv, prog); }
