@@ -174,6 +174,14 @@ set_tests_properties(gate_claims PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL: ")
 add_test(NAME fuzz_log_gate
          COMMAND /bin/sh ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_log_gate.sh ${PROJECT_SOURCE_DIR})
 
+# V4-378 (F877): the runner's package installs go through
+# tools/ci_apt_install.sh, which is run here against a stand-in apt-get in
+# each state it has to survive; and no workflow calls apt-get itself. Shell
+# only, nothing installed, so it runs in every tree.
+add_test(NAME ci_apt_gate
+         COMMAND /bin/sh ${CMAKE_CURRENT_SOURCE_DIR}/ci_apt_gate.sh ${PROJECT_SOURCE_DIR})
+set_tests_properties(ci_apt_gate PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL: ")
+
 # V4-173 (F247): the spec-constants gate, run against copies of the tree in
 # which a number changed or can no longer be derived. It needs /bin/bash, as
 # the gate itself does.
@@ -499,7 +507,7 @@ if(MLDSA_WASM_DIR)
     COMMAND ${MLDSA_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/web_flows.mjs
             $<TARGET_FILE:authd_wasm_fixture> ${MLDSA_WASM_DIR}/web/mldsa_client.mjs
             ${PROJECT_SOURCE_DIR}/web/client)
-  set_tests_properties(web_flows PROPERTIES TIMEOUT 240)
+  set_tests_properties(web_flows PROPERTIES TIMEOUT 600)   # V4-378 (F878): 53 s in CI; 240 was under five times that
   # V4-58 (audit F131, F132): the reference site's session table -- a new id at
   # login, signup and recovery; __Host-sid behind TLS; a bounded table -- run
   # as the attacker would, against the real daemon and the real wasm client.
@@ -566,7 +574,13 @@ add_test(NAME authd_e2e
           ${CMAKE_CURRENT_SOURCE_DIR}/e2e_site.mjs
           ${CMAKE_CURRENT_SOURCE_DIR}/e2e_recovery.mjs
 )
-set_tests_properties(authd_e2e PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+# V4-378 (F878): the limit is there to end a run that has HUNG, and it was
+# 600 s for a test that takes 205 to 250 s on Linux runners and 335 to 360 s
+# on macOS ones: under twice its time there. On 11 December 2026 a runner
+# three times slower than usual reached it with every check so far passing,
+# and one nightly campaign failed in its preflight on an unchanged commit.
+# 1800 s is five times the longest clean run seen.
+set_tests_properties(authd_e2e PROPERTIES TIMEOUT 1800 SKIP_RETURN_CODE 77)
 
 # Step 6 exit criterion, automated: the real executables as two processes.
 add_test(NAME demo_e2e

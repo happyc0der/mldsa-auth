@@ -32,8 +32,8 @@ cmake -S . -B build && cmake --build build -j8
 tools/check_build_current.sh build && ctest --test-dir build
 ```
 
-`OK: build is current`, then `100% tests passed out of 61` (64 with
-`-DMLDSA_WASM_DIR` pointing at a wasm tree, 66 with a Chromium-family browser
+`OK: build is current`, then `100% tests passed out of 62` (65 with
+`-DMLDSA_WASM_DIR` pointing at a wasm tree, 67 with a Chromium-family browser
 found as well; V4-38's run printed two fewer of each, before V4-39 added
 `backend_symbols` and V4-41 `doc_test_counts`, and one fewer before each of V4-229's
 `dependency_gates`, V4-230's `gate_claims` and V4-293's `web_pages`); `ubsan_aborts` and
@@ -48,7 +48,7 @@ tools/check_build_current.sh build-ubsan && tools/check_sanitizer_link.sh build-
 
 Each prints `OK: … is current`, `OK: asan|ubsan instrumentation present in all
 … executable(s)` -- 43 in the ASan tree, 44 in the UBSan tree, which also
-builds `ubsan_canary` -- and `100% tests passed out of 61`, or 66 when
+builds `ubsan_canary` -- and `100% tests passed out of 62`, or 67 when
 configured as this packet's trees were, with `-DMLDSA_WASM_DIR` and a browser
 found (the browser section below). Since V4-14c the UBSan build aborts on
 undefined behaviour (audit F94); before it, a UB report printed and the test
@@ -68,7 +68,7 @@ A gcc 16 Release tree (the configuration no CI job uses):
 
 ```bash
 cmake -S . -B build-gcc16 -DCMAKE_C_COMPILER=gcc-16 -DCMAKE_BUILD_TYPE=Release && cmake --build build-gcc16 -j8
-ctest --test-dir build-gcc16                                           # 100% tests passed out of 61
+ctest --test-dir build-gcc16                                           # 100% tests passed out of 62
 ```
 
 ## The browser client
@@ -193,8 +193,8 @@ is not compiled). ADVISORIES.md accounts for every one.
   headless-browser job, `caddy proxy (Linux, Docker)`, and the runbook
   rehearsed top to bottom under systemd (V4-99; on two Ubuntus since
   V4-103). 16 jobs; run
-  46391716751 on `63442fd` (V4-376): 16/16.
+  47035644600 on `8a94631` (V4-377): 16/16.
 - **Nightly** (`.github/workflows/nightly.yml`): every committed mutation
   campaign on fresh ASan trees, 600 s on each of twelve fuzz targets, the
-  ProVerif model and its controls. Run 46391721587 on `63442fd`: 195/195, all 180
+  ProVerif model and its controls. Run 50023853863 on `8a94631`: 196/196, all 181
   campaigns among them.

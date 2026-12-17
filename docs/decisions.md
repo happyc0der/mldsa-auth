@@ -24628,3 +24628,80 @@ CI 46391716751 (16/16) and nightly 46391721587 (195/195) on
 Counts: 958 mutations, 181 campaigns, 1010 anchors; 876 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636, F644 and F872 open); spec v1.135, 187 errata; 66 tests.
+
+## V4-378: what the nightly's own failures showed (F877 to F882)
+
+**Not a review of a diff.** The owner asked for the whole project to be
+audited end to end and made ready for use in their own programs. Before
+anything was changed, the work started from what was already red: the
+scheduled nightly had failed on eight of the twenty-seven nights between
+20 November and 16 December 2026, five of them on V4-377's commit, which
+did not change in that time. Each failure was read from its log and its
+artifact. None was a defect in the daemon, the client or the library. All
+were in how the tests and the workflows were run, and each one cost a
+night of evidence.
+
+- **F877 (Medium): a package repository this project never reads.** Nine
+  campaign jobs over five nights ended at "Install ccache": `apt-get
+  update` exits 100 when any configured repository fails, and the
+  runner's image carries Microsoft's, which answered 403. `ccache` comes
+  from Ubuntu's own archive. `tools/ci_apt_install.sh` does nothing when
+  the packages are there, refreshes the distribution's own sources alone,
+  goes on if a refresh fails, and fails only when the install has failed
+  three times. Every package install in the two workflows now goes
+  through it, and the CTest `ci_apt_gate` both runs it against a stand-in
+  `apt-get` (nine cases) and fails if a workflow calls `apt-get` or `apt`
+  itself. The three downloads by `curl` in the workflows now retry.
+- **F878 (Low): `authd_e2e`'s limit was 1.7 times its longest clean
+  run.** On 11 December a runner took three to nine times as long as
+  usual over every test, and the end-to-end test was stopped at 600 s
+  with 106 checks passed and none failed. 1800 s now; `web_flows` 600 s.
+  The job's log had said only `FATAL: clean suite fails`: the mutation
+  runner now prints which tests failed and how.
+- **F879 (Low): root.** Two steps swap in a file with no permissions and
+  expect it to be unreadable. Root reads it. In a container, as root,
+  the suite was 60 of 61 in all five trees. The leg now asks the file
+  system, and prints a `SKIP:` line naming the two findings when the
+  steps cannot be made.
+- **F880 (Low): a list read before another thread had filled it**, in
+  the late-ROTATE leg's relay. Seen once here under load.
+- **F881 (Low): the clock check (D5).** The 1 December failure. The
+  shell's clock was read after the site's process had exited, nine
+  seconds after the exchange it was compared with. Each issue time now
+  has to lie between the shell's clock before its exchange and after
+  it, which a correct daemon meets however slow the runner, and which
+  is stricter than the five seconds either way it replaces.
+- **F882 (Info, recorded).** What else the tests review found in the same
+  area and nothing has yet failed on: checks that a paused process fails,
+  waits with no limit, and that a test ended at its limit leaves its
+  daemon behind.
+
+**Two of the eight failures were already fixed**: v158's PO1 and v202's
+SC3, before V4-377. Nothing here touches them.
+
+**The audit this step belongs to.** Six reviews of the whole tree were
+made beside it (the protocol library as a consumer would use it; the
+network path; the local API and the store; the clients, key files and
+the browser client; the build and packaging; the tests). Their findings
+are verified one at a time before they are recorded, and are the steps
+after this one. Nothing from them is in this step except F882.
+
+Checks. No C source changed, so no mutant of any source file is owed a
+rerun; the anchors gate passes with the counts unchanged. `ci_apt_gate`
+was red on six lines before the workflows were changed, and is shown red
+by its own controls on copies with the old lines put back. Controls for
+F880 and F881 are in their register rows, one run of each. The suite in
+a Linux container, as root: 62 of 62 in Debug, Release with gcc, ASan
+and UBSan, and 97 of 97 in the fuzz tree, each tree shown to be current;
+`authd_e2e` also as `nobody`. **Not run here**: macOS, the WebAssembly
+and browser jobs, ProVerif, and the workflows themselves on GitHub's
+runners. The changed workflow lines parse as YAML and their helper is
+tested; that they work on a hosted runner is not established until a
+run there.
+
+No specification text changed. REPRODUCE cites V4-377's runs: CI
+47035644600 (16/16) and nightly 50023853863 (196/196) on 8a94631.
+
+Counts: 958 mutations, 181 campaigns, 1010 anchors; 882 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636, F644 and F872 open); spec v1.135, 187 errata; 67 tests.

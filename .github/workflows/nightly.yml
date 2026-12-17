@@ -114,10 +114,13 @@ jobs:
       # fleet could carry instructions this CPU lacks (V3-3). The runner's
       # preflight bypasses ccache, so CLEAN and the determinism check are real
       # compiles (tools/run_mutations_v2.sh).
+      # V4-378 (F877): through tools/ci_apt_install.sh, not `apt-get update`
+      # then `install`. The update exits 100 when ANY repository the image
+      # carries fails, and one this project never reads (packages.microsoft.com,
+      # answering 403) failed this step in nine campaign jobs over five nights.
       - name: Install ccache (job-local cache)
         run: |
-          sudo apt-get -o Acquire::Retries=5 update -qq
-          sudo apt-get -o Acquire::Retries=5 install -y -qq ccache
+          tools/ci_apt_install.sh ccache
           ccache --version | head -1
           echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
 
@@ -225,9 +228,10 @@ jobs:
         run: |
           # opam's proverif package needs GTK (V4-2 S7); the CLI needs only
           # ocaml + ocamlfind. Pinned tarball, checked by SHA-256.
-          sudo apt-get update -qq && sudo apt-get install -y -qq ocaml ocaml-findlib
+          tools/ci_apt_install.sh ocaml ocaml-findlib   # V4-378 (F877)
           . /etc/os-release && echo "$PRETTY_NAME"; ocaml -version
-          curl -fsSL https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz -o pv.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 \
+            https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz -o pv.tgz
           echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  pv.tgz" | sha256sum -c -   # pin the toolchain like every other dependency
           mkdir pv && tar -xzf pv.tgz -C pv --strip-components=1
           ( cd pv && ./build ) || true      # build exits 2 on the GUI half

@@ -163,7 +163,11 @@ CCACHE_DISABLE=1 forced_build "$LOG/preflight2.build" || exit 3
 # a failing test leaves only ctest's one-line summary, and the V4-13a nightly
 # kept nothing of the one authd_e2e failure that F84 still cannot explain.
 # It adds nothing when everything passes, and the nightly uploads $LOG.
-ctest --test-dir "$BUILD" --output-on-failure > "$LOG/preflight.ctest" 2>&1 || { echo "FATAL: clean suite fails"; exit 3; }
+# V4-378: and which tests failed is said HERE too. The job's log ended at
+# "FATAL: clean suite fails", and the names were in an artifact that had to
+# be downloaded to learn that one test had met its time limit (F878).
+say_failed() { grep -E '\*\*\*(Failed|Timeout|Not Run|Exception)|^FAIL: |tests failed out of' "$1" | head -40; }
+ctest --test-dir "$BUILD" --output-on-failure > "$LOG/preflight.ctest" 2>&1 || { echo "FATAL: clean suite fails"; say_failed "$LOG/preflight.ctest"; exit 3; }
 echo "preflight: $SNAP_COUNT sources snapshotted; fingerprint covers $(fp_counts); deterministic; clean suite PASS ($(grep -c ' Passed' "$LOG/preflight.ctest") passed) [$MLDSA_PLATFORM, text via $MLDSA_TEXTTOOL]"
 
 overall=0
@@ -269,6 +273,6 @@ grep -rn "MUTATION" $(sources) 2>/dev/null && { echo "residue found (BAD)"; over
 if [ "${MLDSA_CLEAN_SUITE:-each}" = once ]; then
   ctest --test-dir "$BUILD" --output-on-failure > "$LOG/final.ctest" 2>&1 \
     && echo "final: clean suite PASS ($(grep -c ' Passed' "$LOG/final.ctest") passed; MLDSA_CLEAN_SUITE=once)" \
-    || { echo "final: CLEAN SUITE FAIL (BAD)"; overall=1; }
+    || { echo "final: CLEAN SUITE FAIL (BAD)"; say_failed "$LOG/final.ctest"; overall=1; }
 fi
 exit $overall

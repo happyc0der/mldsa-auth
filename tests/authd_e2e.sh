@@ -1225,8 +1225,10 @@ if [ -n "$NODE" ] && [ -n "$SITE" ] && [ -x "$NODE" ]; then
     CODE2=$("$CLIENT" login --handle "$HANDLE" --key "$TMP/dev/$HANDLE.ek" \
             --passphrase-file "$TMP/opass" --server-id authd --server-pub "$TMP/d/server.pub" \
             --unix "$TMP/p.sock" --proxy-v2 2>> "$TMP/login.err") || fail "second login exited nonzero"
+    TB1=$(date +%s)                # V4-378 (F881): this shell's clock BEFORE the exchange, for D5 below
     "$NODE" "$SITE" "$TMP/s.sock" "$CODE2" > "$TMP/site.txt" 2> "$TMP/site.err" \
         || fail "the site could not exchange the login code"
+    TA1=$(date +%s)                # ... and after it
     grep -q '"role":"operator"' "$TMP/site.txt" || fail "the site did not receive an operator token"
     grep -q '"ttl":28800' "$TMP/site.txt" || fail "the operator token TTL is not 8 hours (spec 11)"
     echo "PASS: E2E: the site exchanged the code for a token, verified it, and logged it out"
@@ -1238,23 +1240,33 @@ if [ -n "$NODE" ] && [ -n "$SITE" ] && [ -x "$NODE" ]; then
     # expire, and every other check would pass. `issued` in an EXCHANGE reply
     # is that clock: a second exchange, 2 s of wall time later, must say so,
     # and both must agree with this shell's clock.
+    #
+    # V4-378 (F881): "agree" was |issued - T| <= 5 s, with T read AFTER the
+    # site had made four more requests and exited. On 1 December 2026 a
+    # runner took nine seconds over that for the second exchange, and
+    # campaign v209's preflight failed on a daemon whose clock was right:
+    # "issued ...3998 and ...4001 against this shell's ...3998 and ...4007".
+    # Each issue time now has to lie between this shell's clock read BEFORE
+    # its exchange and the one read AFTER it, a second either way. A daemon
+    # on the wall clock cannot miss that however long anything takes, and
+    # one that is not on it has nowhere wider to hide than before.
     ISSUED1=$(sed -n 's/.*"issued":\([0-9]*\).*/\1/p' "$TMP/site.txt")
-    T1=$(date +%s)
     sleep 2
     CODE3=$("$CLIENT" login --handle "$HANDLE" --key "$TMP/dev/$HANDLE.ek" \
             --passphrase-file "$TMP/opass" --server-id authd --server-pub "$TMP/d/server.pub" \
             --unix "$TMP/p.sock" --proxy-v2 2>> "$TMP/login.err") || fail "third login exited nonzero"
+    TB2=$(date +%s)
     "$NODE" "$SITE" "$TMP/s.sock" "$CODE3" > "$TMP/site3.txt" 2>> "$TMP/site.err" \
         || fail "the site could not exchange the third login code"
+    TA2=$(date +%s)
     ISSUED2=$(sed -n 's/.*"issued":\([0-9]*\).*/\1/p' "$TMP/site3.txt")
-    T2=$(date +%s)
     [ -n "$ISSUED1" ] && [ -n "$ISSUED2" ] || fail "an EXCHANGE reply carried no issued time"
     [ $((ISSUED2 - ISSUED1)) -ge 2 ] \
         || fail "the daemon's clock did not advance: a code exchanged 2 s later was issued at $ISSUED2, the first at $ISSUED1 (D5)"
-    d1=$((ISSUED1 - T1)); d2=$((ISSUED2 - T2))
-    [ "${d1#-}" -le 5 ] && [ "${d2#-}" -le 5 ] \
-        || fail "the daemon's clock is not the wall clock: issued $ISSUED1 and $ISSUED2 against this shell's $T1 and $T2 (D5)"
-    echo "PASS: E2E: the daemon's clock advances with the wall clock -- two exchanges $((ISSUED2 - ISSUED1)) s apart, each within 5 s of this shell (D5)"
+    [ "$ISSUED1" -ge $((TB1 - 1)) ] && [ "$ISSUED1" -le $((TA1 + 1)) ] \
+        && [ "$ISSUED2" -ge $((TB2 - 1)) ] && [ "$ISSUED2" -le $((TA2 + 1)) ] \
+        || fail "the daemon's clock is not the wall clock: issued $ISSUED1 and $ISSUED2 against this shell's $TB1 to $TA1 and $TB2 to $TA2 (D5)"
+    echo "PASS: E2E: the daemon's clock advances with the wall clock -- two exchanges $((ISSUED2 - ISSUED1)) s apart, each between this shell's clock before it and after it (D5)"
 else
     echo "SKIP: E2E: node not found, so the EXCHANGE/VERIFY leg did not run"
 fi
@@ -3405,7 +3417,16 @@ try:
             self.up = lambda: socket.create_connection(("127.0.0.1", port))
             self.ls.listen(4); self.addr = self.ls.getsockname()
             self.done = threading.Event()
+            self.ends = 0                      # V4-378 (F880): connections whose client's end has been seen
             threading.Thread(target=self.serve, daemon=True).start()
+        def settle(self, limit=60):
+            """V4-378 (F880): wait until `held` is final -- every connection
+            taken has seen its client's end, which is where one() fills it."""
+            end = time.monotonic() + limit
+            while time.monotonic() < end:
+                if self.n >= 1 and self.ends >= self.n: return True
+                time.sleep(0.02)
+            return False
         def serve(self):
             while True:
                 try: c, _ = self.ls.accept()
@@ -3469,8 +3490,15 @@ try:
                         u.sendall(h + body)
             except (EOFError, OSError): pass
             reader_out.set()
-            if mine and gate is not None:
+            parked = bool(mine) and gate is not None
+            if parked:
                 self.held.extend(mine)
+            # V4-378 (F880): `held` is filled HERE, on this thread, once it has
+            # seen the client's end. Step 1 read it as soon as the client had
+            # exited, and on a busy machine got there first: "held 0", and the
+            # leg stopped with nothing wrong. It waits in settle() now.
+            self.ends += 1
+            if parked:
                 gate.wait(120)
                 try:
                     for fr in mine: u.sendall(fr)
@@ -3488,6 +3516,7 @@ try:
     release = threading.Event()
     r1path = Relay(lambda i: (3, release, 0))
     r1, e1 = run(args("rotate", r1path.addr[1]))
+    r1path.settle()                            # F880: the relay's thread has counted what it holds
     if r1 == 0 or "no reply" not in e1 or not os.path.exists(nxt) or len(r1path.held) != 1:
         print(f"LATE: the first rotation was not left waiting for its reply (exit {r1}, held {len(r1path.held)}): "
               f"this leg shows nothing\n{e1}"); sys.exit(9)
@@ -3961,6 +3990,22 @@ def strangers_aside(want):
     return ok
 def put_unreadable(path):
     put(path, STRANGER); os.chmod(path, 0)
+def reads_without_permission():
+    """V4-378 (F879): whether THIS process can read a file whose mode is 0.
+    Root can, and then put_unreadable() makes nothing unreadable: steps 5 and
+    6 failed for root with the client doing exactly what it should for a file
+    it could read. Asked of the file system, not of the user id: it is the
+    read that steps 5 and 6 depend on."""
+    p = tmp + "/sw-mode0-probe"
+    with open(p, "wb") as f: f.write(b"x")
+    os.chmod(p, 0)
+    try:
+        with open(p, "rb") as f: f.read(1)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.remove(p)
 def relay(conn_no, frame_no, swap, drop=False, up_drop=0):
     """One listener. On connection `conn_no`, the daemon's frame `frame_no`
     is held while swap() runs, then passed on -- or, with `drop`, never
@@ -4127,18 +4172,28 @@ try:
     # 5. (F838) rotate, ACK held while .ek.next is swapped for a file that
     # cannot be READ. V4-372 called that "io-error" and stopped: the accepted
     # key was nowhere, and the client said .ek.next held it.
-    ls, did = relay(1, 3, lambda: put_unreadable(nxt))
-    r5, e5 = run(args("rotate", ls.getsockname()[1])); ls.close()
-    print("rotate with .ek.next swapped for an unreadable file: exit", r5); print(e5)
-    if not did.is_set() or rotations() != 5:
-        print("SWAP: the relay never held the fifth ACK, or the daemon did not rotate"); sys.exit(9)
-    k5 = open(ek, "rb").read()
-    if (r5 != 0 or k5 == k4 or (os.stat(ek).st_mode & 0o777) != 0o600 or "could not be read back" not in e5
-            or "is KEPT and holds the new key" in e5 or os.path.lexists(nxt) or not strangers_aside(1)):
-        print("SWAP: with .ek.next unreadable after the ACK, the accepted key was not written to .ek"); sys.exit(10)
-    r5b, e5b = run(args("login", port))
-    if r5b != 0 or open(ek, "rb").read() != k5:
-        print("SWAP: the key the fifth rotate wrote to .ek does not log in\n" + e5b); sys.exit(10)
+    # V4-378 (F879): not for a user who can read a file with no permissions.
+    # Two plain rotations stand in, so that every count below is the same.
+    unreadable = not reads_without_permission()
+    if unreadable:
+        ls, did = relay(1, 3, lambda: put_unreadable(nxt))
+        r5, e5 = run(args("rotate", ls.getsockname()[1])); ls.close()
+        print("rotate with .ek.next swapped for an unreadable file: exit", r5); print(e5)
+        if not did.is_set() or rotations() != 5:
+            print("SWAP: the relay never held the fifth ACK, or the daemon did not rotate"); sys.exit(9)
+        k5 = open(ek, "rb").read()
+        if (r5 != 0 or k5 == k4 or (os.stat(ek).st_mode & 0o777) != 0o600 or "could not be read back" not in e5
+                or "is KEPT and holds the new key" in e5 or os.path.lexists(nxt) or not strangers_aside(1)):
+            print("SWAP: with .ek.next unreadable after the ACK, the accepted key was not written to .ek"); sys.exit(10)
+        r5b, e5b = run(args("login", port))
+        if r5b != 0 or open(ek, "rb").read() != k5:
+            print("SWAP: the key the fifth rotate wrote to .ek does not log in\n" + e5b); sys.exit(10)
+    else:
+        print("SWAP-SKIP-UNREADABLE")
+        for n in (5, 6):
+            rp, ep = run(args("rotate", port))
+            if rp != 0 or rotations() != n or os.path.lexists(nxt):
+                print(f"SWAP: plain rotation {n}, in place of a step this user cannot make, failed\n" + ep); sys.exit(9)
 
     # 6. (F839) the same swap with the ACK LOST: .ek.next is kept, so it has
     # to be the staged key, though what has the name cannot be read.
@@ -4157,9 +4212,10 @@ try:
                 or os.path.lexists(nxt)):
             print(eb); return None
         return staged
-    k6 = lost(6, lambda: put_unreadable(nxt), "could not be read back (io-error): what was there is now", 1)
-    if k6 is None:
-        print("SWAP: with the ACK lost and .ek.next unreadable, the staged key was not put back"); sys.exit(11)
+    if unreadable:
+        k6 = lost(6, lambda: put_unreadable(nxt), "could not be read back (io-error): what was there is now", 1)
+        if k6 is None:
+            print("SWAP: with the ACK lost and .ek.next unreadable, the staged key was not put back"); sys.exit(11)
     # 7. (F842) ... and deleted, and made readable by others: the two answers
     # of the restage that no test saw.
     k7 = lost(7, lambda: os.remove(nxt), "was gone: the staged key is written back", 0)
@@ -4397,7 +4453,14 @@ esac
 echo "PASS: E2E: a .ek.next swapped while the daemon is asked is not renamed over .ek, by login or by rotate, and the client says so (F817)"
 echo "PASS: E2E: and the key the daemon accepted is written to .ek, what was swapped in is moved aside, and the next login works (F823, F833)"
 echo "PASS: E2E: a .ek.next that only became readable is the same key and is removed; with the ACK lost, .ek.next is the staged key again and the next login completes the rotation (F830, F832)"
-echo "PASS: E2E: an unreadable file swapped in at .ek.next does not lose the key, with the ACK delivered or lost; a deleted or exposed one is written again; a re-offered one is compared too (F838, F839, F841, F842)"
+if grep -q '^SWAP-SKIP-UNREADABLE$' "$TMP/sw.txt"; then
+    # V4-378 (F879): for a user who can read a file with no permissions the
+    # two steps are not made, and the line that names them is not printed.
+    echo "SKIP: E2E: this user can read a file that has no permissions (root), so an unreadable file swapped in at .ek.next was not tested (F838, F839)"
+    echo "PASS: E2E: with the ACK lost, a deleted or exposed .ek.next is written again; a re-offered one is compared too (F841, F842)"
+else
+    echo "PASS: E2E: an unreadable file swapped in at .ek.next does not lose the key, with the ACK delivered or lost; a deleted or exposed one is written again; a re-offered one is compared too (F838, F839, F841, F842)"
+fi
 if grep -q '^SWAP-SKIP-ROOT$' "$TMP/sw.txt"; then
     # V4-375 (F855): the PASS line claimed this at euid 0, where it is not run.
     echo "SKIP: E2E: running as root, so a key directory made unwritable was not tested (F848, F853)"

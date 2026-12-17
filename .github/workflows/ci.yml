@@ -322,7 +322,7 @@ jobs:
 
       - name: Node, pinned by version and SHA-256
         run: |
-          curl -fsSLo "$RUNNER_TEMP/node.tar.xz" \
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/node.tar.xz" \
             "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz"
           echo "$NODE_SHA256  $RUNNER_TEMP/node.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/node"
@@ -357,7 +357,7 @@ jobs:
       # are exactly what a sandbox is for.
       - name: Chrome for Testing, pinned by version and SHA-256
         run: |
-          curl -fsSLo "$RUNNER_TEMP/chrome.zip" \
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/chrome.zip" \
             "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-linux64.zip"
           echo "$CHROME_SHA256  $RUNNER_TEMP/chrome.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
@@ -519,8 +519,7 @@ jobs:
       # without spaces. The site user `www-data` is the distribution's own.
       - name: What the runbook says you need
         run: |
-          sudo apt-get -o Acquire::Retries=5 update -qq
-          sudo apt-get -o Acquire::Retries=5 install -y -qq caddy
+          tools/ci_apt_install.sh caddy   # V4-378 (F877): not a bare apt-get update
           # The packaged unit and user, with Caddy's own release binary: the
           # distribution's 2.6.2 is older than the 2.7 the runbook requires.
           # Pinned and checked like tests/caddy_proxy.sh's.
@@ -668,7 +667,7 @@ jobs:
       - name: The credential systemd delivers, measured
         if: always()
         run: |
-          sudo apt-get -o Acquire::Retries=5 install -y -qq acl > /dev/null || true
+          tools/ci_apt_install.sh acl > /dev/null || true
           id mldsa-authd || true
           sudo systemd-run --quiet --wait --pipe --collect -p User=mldsa-authd \
             -p LoadCredentialEncrypted=passphrase:/etc/mldsa-authd/passphrase.cred \
