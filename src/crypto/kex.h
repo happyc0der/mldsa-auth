@@ -4,6 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * X25519 ECDH + HKDF-SHA256 key exchange, via libsodium.
  *
@@ -155,5 +162,9 @@ int kex_derive_session_key_v2(uint8_t session_key[KEX_SESSION_KEY_BYTES],
                               const uint8_t *b_id, size_t b_id_len,
                               const uint8_t th_client_auth[KEX_TRANSCRIPT_HASH_BYTES],
                               uint8_t direction);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_CRYPTO_KEX_H */

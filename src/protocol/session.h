@@ -7,6 +7,13 @@
 
 #include "handshake.h"
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Session record layer (spec-v2 §6.4): ChaCha20-Poly1305 IETF records over
  * the per-direction keys of an ESTABLISHED handshake.
@@ -253,5 +260,9 @@ bool session_is_peer_confirmed(const session_t *s);
 /* True when a new handshake should be run: a soft limit has been reached in
  * either direction or by age, or the session is not ACTIVE. */
 bool session_rekey_due(const session_t *s);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_PROTOCOL_SESSION_H */

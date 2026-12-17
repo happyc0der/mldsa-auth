@@ -63,8 +63,11 @@ static size_t cap_limit_for(const handshake_pending_store_t *s,
  * slots == NULL != entries, so cap_limit_for would answer the external limit
  * -- which costs nothing, because slots != NULL and capacity >= 1 have already
  * rejected it. */
+/* V4-379: and s->self == s. A copy of an inline store has slots pointing
+ * into the store it was copied from; nothing else in the copy says so. */
 static bool store_usable(const handshake_pending_store_t *s) {
-    return s != NULL && s->slots != NULL && s->clock_fn != NULL && s->capacity >= 1u &&
+    return s != NULL && s->self == (const void *)s &&
+           s->slots != NULL && s->clock_fn != NULL && s->capacity >= 1u &&
            s->capacity <= cap_limit_for(s, s->slots) && s->ttl_ms > 0;
 }
 
@@ -127,6 +130,7 @@ static pending_status_t store_init_common(handshake_pending_store_t *s,
     s->ttl_ms = ttl_ms;
     s->clock_fn = (clock_fn != NULL) ? clock_fn : default_monotonic_ms;
     s->clock_ctx = clock_ctx;
+    s->self = s;
     return PENDING_OK;
 }
 
@@ -149,6 +153,15 @@ pending_status_t handshake_pending_store_init_ext(handshake_pending_store_t *s,
 
 void handshake_pending_store_wipe(handshake_pending_store_t *s) {
     if (s == NULL) {
+        return;
+    }
+    /* V4-379: a COPY of a store is zeroed and nothing else is touched. In a
+     * copy of an inline store, slots points into the original and is not the
+     * copy's own entries, so the test below took it for an external array
+     * and zeroed `capacity` entries of memory the copy never owned -- freed
+     * memory, if the original was gone. */
+    if (s->self != (const void *)s) {
+        sodium_memzero(s, sizeof(*s));
         return;
     }
     /* The EXTERNAL array FIRST, through the pointer that is about to be
@@ -646,6 +659,28 @@ handshake_status_t handshake_get_handshake_id(const handshake_ctx_t *ctx,
         return HANDSHAKE_ERR_UNEXPECTED_STATE;
     }
     memcpy(handshake_id_out, ctx->handshake_id, WIRE_HANDSHAKE_ID_LEN);
+    return HANDSHAKE_OK;
+}
+
+handshake_status_t handshake_get_peer_id(const handshake_ctx_t *ctx,
+                                         uint8_t id_out[WIRE_ID_MAX_LEN], size_t *id_len_out) {
+    if (id_out != NULL) {
+        memset(id_out, 0, WIRE_ID_MAX_LEN);
+    }
+    if (id_len_out != NULL) {
+        *id_len_out = 0;
+    }
+    if (ctx == NULL || id_out == NULL || id_len_out == NULL) {
+        return HANDSHAKE_ERR_INVALID_ARG;
+    }
+    /* The same condition as the session keys: the identity is released when
+     * the keys are, and not while it is only a claim. */
+    if (ctx->state != HANDSHAKE_STATE_ESTABLISHED || !ctx->keys_committed ||
+        !id_len_valid(ctx->peer_id_len)) {
+        return HANDSHAKE_ERR_UNEXPECTED_STATE;
+    }
+    memcpy(id_out, ctx->peer_id, ctx->peer_id_len);
+    *id_len_out = ctx->peer_id_len;
     return HANDSHAKE_OK;
 }
 

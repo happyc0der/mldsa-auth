@@ -189,6 +189,26 @@ cmake -S . -B build-fuzz -DCMAKE_C_COMPILER=/opt/homebrew/opt/llvm/bin/clang -DM
 cmake --build build-fuzz -j8
 ```
 
+### Using the protocol library in a program of your own
+
+The library (`src/`, the target `mldsa::core`) builds inside another CMake
+project without the daemon, SQLite, the tests or `-Werror`:
+
+```cmake
+add_subdirectory(third_party/mldsa-auth EXCLUDE_FROM_ALL)
+target_link_libraries(my_program PRIVATE mldsa::core)
+```
+
+It is C11 with C linkage, and its headers can be included from C++.
+[docs/library.md](docs/library.md) is the guide: the build options, what must
+be initialised and wiped and by whom, what may not be copied, how to learn
+which identity a peer proved, threads and stack, and what the library
+deliberately does not do. [examples/consumer/](examples/consumer/) is a
+complete second project -- a C program, a C++ program and a shared object --
+that CI builds against this tree on every push
+(`tests/consumer_subproject.sh`). The library's symbols carry no common
+prefix and it has no version number of its own (F893): pin a commit.
+
 ### The browser client (WebAssembly)
 
 The client core compiles to WebAssembly with **Emscripten 6.0.9 exactly** —
@@ -225,7 +245,7 @@ headless Chromium (Chrome or Edge, found automatically, or `MLDSA_BROWSER`).
 ctest --test-dir build --output-on-failure
 ```
 
-62 tests in a native tree (59 if no `node` is found: three run under it; one fewer without `python3`, and one fewer without `nm` and `file` -- but other tests need them too, and fail without them: install all four, above), 65 when it names a WebAssembly tree (`-DMLDSA_WASM_DIR`, below) and 67 when a Chromium-family browser is also found, and 3 in the WebAssembly tree itself. `fuzz_libfuzzer` reports *Skipped* unless the tree was configured
+64 tests in a native tree (61 if no `node` is found: three run under it; one fewer without `python3`, and one fewer without `nm` and `file` -- but other tests need them too, and fail without them: install all four, above), 67 when it names a WebAssembly tree (`-DMLDSA_WASM_DIR`, below) and 69 when a Chromium-family browser is also found, and 3 in the WebAssembly tree itself. `fuzz_libfuzzer` reports *Skipped* unless the tree was configured
 with `-DMLDSA_FUZZ=ON`, and `ubsan_aborts` unless it is a UBSan or fuzz tree; everything else runs in every configuration.
 
 | Test | Covers |
@@ -234,6 +254,8 @@ with `-DMLDSA_FUZZ=ON`, and `ubsan_aborts` unless it is a UBSan or fuzz tree; ev
 | `test_handshake` | Wire format plus the handshake state machine: happy path, tampered signatures, wrong ids, replay, transcript substitution, the pending ledger, and the v2 additions — ML-KEM field layout at literal offsets, v1 messages rejected, byte-exact hybrid-KDF vectors, and hand-built-peer oracles that pin the hybrid keys independently |
 | `test_session` | Record format, exact nonce/AD layout, contiguous sequence policy, terminal receive failures, initiator key confirmation, rekey and expiry limits, key handoff, the KEM-disagreement failure mode end to end, padded-inner sizes and receiver rules at every bucket, and the `pt_cap` sizing rule |
 | `test_session_alloc` | Zero allocation in the steady-state send/receive path, proved with a counting allocator |
+| `test_no_init` | The library in a program that never calls `sodium_init()`: in child processes, 32 secret allocations of every size class, and a whole handshake with a record each way, where a program that reached `sodium_malloc()` first used to be ended by `abort()` (V4-379, F887). The parent names the signal a child died of |
+| `consumer_cxx` | The library from C++: `examples/consumer/handshake.cpp` compiled as C++17 with `-Wall -Wextra -Werror` by the C++ driver that belongs to the tree's C compiler, linked against the tree's own three archives with the tree's sanitizer flags, and run -- a handshake, records both ways, the peer's identity read back, a copied pending store refused. A second file, `tests/consumer_cxx_headers.cpp`, includes all ten headers by name and calls a function declared in each. Without `extern "C"` in a header neither links (campaign v212 LC12, LC13). Both programs are built in a temporary directory outside the build tree, and the test fails if it leaves an executable in the tree: one left there makes the tree read as stale to `tools/check_build_current.sh`. SKIPs where no C++ compiler is found. The same sources as a second CMake project, with a shared object, are `tests/consumer_subproject.sh`, which CI runs (V4-379, F883 to F886) |
 | `session_no_alloc_scan` | Structural proof that `session.c` cannot allocate — a portable second gate on the same property |
 | `secure_mem_sites` | Every secret on the heap — keys, shared secrets, passphrases, plaintext key images — is allocated in libsodium's guarded memory: the 39 `secure_mem_alloc` sites checked both ways against a list, and no raw libsodium allocator outside the wrapper (V4-24b) |
 | `spec_constants_gate` | `tools/audit/check_spec_constants.sh` run against copies of the tree in which a number changed or can no longer be derived (a `#define` rewritten as an expression; a handshake id of 32 bytes; an identity limit of 32; a rate-limit default, a token lifetime and a recovery-code size it cannot read), each of which it must refuse, and the tree as it is, which it must pass (V4-173, F247) |
@@ -332,7 +354,7 @@ turn the badge red when broken — the four controls and what each one
 produced are in [docs/decisions.md](docs/decisions.md) under *V3-3*.
 
 The **Nightly** badge is [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml):
-at 03:17 UTC every day, and on demand, **all 958** must-kill mutations in
+at 03:17 UTC every day, and on demand, **all 971** must-kill mutations in
 [`tools/mutations/`](tools/mutations/) run as one campaign per step against a
 fresh Linux ASan tree — gated by a job that first checks every campaign's
 anchor still matches its source exactly once, because a rotted anchor aborts
@@ -833,7 +855,7 @@ enforced by CI rather than by anyone remembering them:
 | Workflow | When | What it runs |
 |---|---|---|
 | [`ci.yml`](.github/workflows/ci.yml) | every push and PR | the whole test suite in debug/ASan/UBSan on Linux and macOS, a gcc build, fuzz smoke (60 s on each of twelve targets) and the repository secret scan, a real login through Caddy in Docker, and **the deployment runbook rehearsed top to bottom** on two fresh Ubuntu hosts with systemd (`rehearse`: every command block of `deploy/RUNBOOK.md` as written, a browser enrolling, logging in and recovering through Caddy to the daemon, a crash-and-restore drill) — ~6 min |
-| [`nightly.yml`](.github/workflows/nightly.yml) | 03:17 UTC, or on demand | all 181 committed campaigns against fresh ASan trees — 180 on Linux, and v35 on macOS because its mutations live in macOS-only code — behind a mutation-anchors gate, plus 600 s on each of twelve fuzz targets with crash artifacts kept — ~80 min |
+| [`nightly.yml`](.github/workflows/nightly.yml) | 03:17 UTC, or on demand | all 182 committed campaigns against fresh ASan trees — 181 on Linux, and v35 on macOS because its mutations live in macOS-only code — behind a mutation-anchors gate, plus 600 s on each of twelve fuzz targets with crash artifacts kept — ~80 min |
 | [`bench.yml`](.github/workflows/bench.yml) | on demand only | Release build, proof that an optimized backend is linked, and the benchmarks — numbers, so never in a gate |
 
 Every one of these gates has been shown to go **red** for the right reason by
@@ -853,10 +875,11 @@ inactivity still shows its last green run — check the date, not the colour.
 | `apps/` | Reference transport (socket I/O, framing, demo key files) and the `auth_client` / `auth_server` demo binaries; `apps/authd/` is the authentication daemon — its store, key envelope, local API and the `authd_admin` / `authd_client` tools |
 | `tests/` | Deterministic test suite; `tests/fuzz/` holds the fuzz targets, corpora and regressions |
 | `bench/` | Benchmarks and measured results |
-| `docs/` | The specification and the decision log |
+| `examples/` | `consumer/`: a second CMake project that uses the protocol library from C, from C++ and from a shared object (V4-379). `site-node/`: the reference site handler for the daemon's local API |
+| `docs/` | The specification and the decision log; `library.md`, the guide to using the protocol library in a program of your own |
 | `cmake/` | Pinned dependency definitions |
 | `deploy/` | What a deployment needs and nothing else: the systemd unit, a commented example config, `fetch-deps.sh` for an offline dependency cache, and `RUNBOOK.md` — the numbered checklist from an empty VPS to a first login |
-| `tools/` | The verification gates themselves — `run_mutations_v2.sh` plus the 958 committed mutations in `tools/mutations/`, and the checkers that must pass before a result is believed: `check_build_current.sh` (the binaries match the sources), `check_sanitizer_link.sh` (the instrumentation is really linked), `check_backend_symbols.sh` (one optimized backend is linked, no portable-C), and under `tools/audit/` the gates that check the documents against the code: `check_spec_constants.sh`, `check_spec_vocabularies.py`, `check_mutation_anchors.py` and `check_hardening.sh`. Not part of the build |
+| `tools/` | The verification gates themselves — `run_mutations_v2.sh` plus the 971 committed mutations in `tools/mutations/`, and the checkers that must pass before a result is believed: `check_build_current.sh` (the binaries match the sources), `check_sanitizer_link.sh` (the instrumentation is really linked), `check_backend_symbols.sh` (one optimized backend is linked, no portable-C), and under `tools/audit/` the gates that check the documents against the code: `check_spec_constants.sh`, `check_spec_vocabularies.py`, `check_mutation_anchors.py` and `check_hardening.sh`. Not part of the build |
 
 ## License
 

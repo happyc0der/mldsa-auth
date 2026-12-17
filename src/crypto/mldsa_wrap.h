@@ -4,6 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * ML-DSA-65 (FIPS 204) signing/verification, wrapping liboqs's OQS_SIG.
  * No custom cryptographic primitives (Security Requirement 4.1) -- this
@@ -58,5 +65,9 @@ int mldsa_sign(uint8_t *sig_out, size_t *sig_len,
 int mldsa_verify(const uint8_t *msg, size_t msg_len,
                   const uint8_t *sig, size_t sig_len,
                   const uint8_t public_key[MLDSA_PUBLIC_KEY_BYTES]);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_CRYPTO_MLDSA_WRAP_H */

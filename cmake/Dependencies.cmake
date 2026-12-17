@@ -10,6 +10,16 @@
 
 include(FetchContent)
 
+# V4-379: DOWNLOAD_EXTRACT_TIMESTAMP is a keyword of CMake 3.24. Under
+# 3.20 to 3.23 -- inside the minimum this project declares -- ExternalProject
+# read it as part of URL_HASH and the configure stopped. Before 3.24 an
+# extracted file always keeps the archive's timestamp, which is what TRUE asks
+# for, so leaving the keyword out there changes nothing.
+set(_mldsa_extract_timestamp "")
+if(NOT CMAKE_VERSION VERSION_LESS 3.24)
+  set(_mldsa_extract_timestamp DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+endif()
+
 # --- liboqs 0.16.0 ----------------------------------------------------------
 # GIT_TAG confirmed literal (no "v" prefix) against the upstream release page:
 # https://github.com/open-quantum-safe/liboqs/releases/tag/0.16.0
@@ -39,7 +49,12 @@ set(MLDSA_LIBOQS_COMMIT "5a1a854b0dc9f2141bdc771c555ee60c37950183")  # "0.16.0 r
 set(OQS_MINIMAL_BUILD "SIG_ml_dsa_65;KEM_ml_kem_768" CACHE STRING "" FORCE)
 set(OQS_USE_OPENSSL OFF CACHE BOOL "" FORCE)
 set(OQS_BUILD_ONLY_LIB ON CACHE BOOL "" FORCE)
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+# V4-379: a plain variable, not a forced cache entry. The cache is the whole
+# build's: forced there, this line also decided what add_library() means in a
+# project that had added this one. As a variable it reaches liboqs (whose
+# option() leaves a variable that is already set alone, policy CMP0077) and
+# nothing above this directory.
+set(BUILD_SHARED_LIBS OFF)
 
 # Security Req 4.10 / spec-v2 Section 3: the algorithm backend is chosen at
 # COMPILE time, not by a CPU-feature branch on every sign/verify/encaps call.
@@ -252,7 +267,7 @@ include(ExternalProject)
 # reason are in that file, and tests/check_sodium_dirs.cmake holds it.
 # (Only libsodium needs this: liboqs's build is pure CMake.)
 include(${CMAKE_CURRENT_LIST_DIR}/SodiumDirs.cmake)
-get_filename_component(_mldsa_build_abs "${CMAKE_BINARY_DIR}" ABSOLUTE)
+get_filename_component(_mldsa_build_abs "${PROJECT_BINARY_DIR}" ABSOLUTE)
 set(_mldsa_env_tmp "")
 if(DEFINED ENV{TMPDIR})
   set(_mldsa_env_tmp "$ENV{TMPDIR}")
@@ -295,8 +310,17 @@ if(EMSCRIPTEN)
       --disable-ssp --disable-asm --without-pthreads)
   set(_mldsa_sodium_make emmake make)
 else()
+  # V4-379: (1) CC is the compiler this build was configured with. Without it
+  # `configure` chose its own -- gcc where there is one -- so a tree
+  # configured for clang, or for a compiler in another directory, linked a
+  # libsodium made by a different one. (2) --with-pic: position-independent
+  # objects in the static archive, so that the library can be linked into a
+  # shared object (a Python extension, a plugin) as well as into a program.
+  # libsodium's default for a static archive is -fPIE, which a shared object
+  # cannot take.
   set(_mldsa_sodium_configure <SOURCE_DIR>/configure
-      --prefix=${LIBSODIUM_PREFIX} --disable-shared --enable-static)
+      --prefix=${LIBSODIUM_PREFIX} --disable-shared --enable-static --with-pic
+      CC=${CMAKE_C_COMPILER})
   set(_mldsa_sodium_make make)
 endif()
 # V4-302, F520: the caller's job limit. `make -j` with no number was
@@ -318,7 +342,7 @@ ExternalProject_Add(
   libsodium_ext
   URL               ${_mldsa_sodium_url}
   URL_HASH          SHA256=adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  ${_mldsa_extract_timestamp}
   SOURCE_DIR        ${LIBSODIUM_BUILD_DIR}
   UPDATE_COMMAND    ""
   PATCH_COMMAND     ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P ${CMAKE_CURRENT_LIST_DIR}/PatchLibsodiumArgon2.cmake
@@ -340,6 +364,10 @@ add_dependencies(sodium libsodium_ext)
 
 if(EMSCRIPTEN)
   # The store is the daemon's; a browser build has no use for sqlite.
+  return()
+endif()
+if(NOT MLDSA_BUILD_APPS)
+  # V4-379: nor has a program that links the protocol library alone.
   return()
 endif()
 
@@ -364,7 +392,7 @@ FetchContent_Declare(
   sqlite3_amalg
   URL      ${_mldsa_sqlite_url}
   URL_HASH SHA3_256=${MLDSA_SQLITE_SHA3}
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  ${_mldsa_extract_timestamp}
 )
 FetchContent_MakeAvailable(sqlite3_amalg)
 

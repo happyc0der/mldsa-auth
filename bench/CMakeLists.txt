@@ -37,10 +37,10 @@ endforeach()
 # bench_authd additionally links the daemon (for the real sizeof(authd_conn_t)
 # it prints) and the SAME counting allocator test_session_alloc uses -- reused
 # rather than copied, so the F8 count cannot drift from the real allocator.
-add_executable(bench_authd bench_authd.c ${CMAKE_SOURCE_DIR}/tests/counting_secure_mem.c)
+add_executable(bench_authd bench_authd.c ${PROJECT_SOURCE_DIR}/tests/counting_secure_mem.c)
 target_link_libraries(bench_authd PRIVATE mldsa_bench mldsa_authd)
-target_include_directories(bench_authd PRIVATE ${CMAKE_SOURCE_DIR}/apps/authd
-                                               ${CMAKE_SOURCE_DIR}/apps/authd/store)
+target_include_directories(bench_authd PRIVATE ${PROJECT_SOURCE_DIR}/apps/authd
+                                               ${PROJECT_SOURCE_DIR}/apps/authd/store)
 target_compile_options(bench_authd PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
 target_compile_definitions(bench_authd PRIVATE ${MLDSA_HARDENING_DEFS})
 target_link_options(bench_authd PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
@@ -49,9 +49,9 @@ target_link_options(bench_authd PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENIN
 # in-process daemon -- so it needs the harness's include path as well.
 add_executable(bench_decoy bench_decoy.c)
 target_link_libraries(bench_decoy PRIVATE mldsa_bench mldsa_authd m)
-target_include_directories(bench_decoy PRIVATE ${CMAKE_SOURCE_DIR}/apps/authd
-                                                ${CMAKE_SOURCE_DIR}/apps/authd/store
-                                                ${CMAKE_SOURCE_DIR}/tests)
+target_include_directories(bench_decoy PRIVATE ${PROJECT_SOURCE_DIR}/apps/authd
+                                                ${PROJECT_SOURCE_DIR}/apps/authd/store
+                                                ${PROJECT_SOURCE_DIR}/tests)
 target_compile_options(bench_decoy PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
 target_compile_definitions(bench_decoy PRIVATE ${MLDSA_HARDENING_DEFS} _GNU_SOURCE=1)
 target_link_options(bench_decoy PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})

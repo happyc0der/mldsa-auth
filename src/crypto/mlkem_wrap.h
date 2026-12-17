@@ -4,6 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * ML-KEM-768 (FIPS 203) key encapsulation, wrapping liboqs's OQS_KEM.
  * No custom cryptographic primitives (Security Requirement 4.1) -- this
@@ -78,5 +85,9 @@ int mlkem_encaps(uint8_t ct[MLKEM_CIPHERTEXT_BYTES],
 int mlkem_decaps(uint8_t ss[MLKEM_SHARED_SECRET_BYTES],
                  const uint8_t ct[MLKEM_CIPHERTEXT_BYTES],
                  const mlkem_keypair_t *kp);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_CRYPTO_MLKEM_WRAP_H */

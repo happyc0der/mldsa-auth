@@ -1,0 +1,13 @@
+LC1|^test_handshake$|v379 LC1: an insert through a copy of a store is refused
+LC2|^test_handshake$|v379 LC1: wiping a copy of an inline store leaves the original's entries alone
+LC3|^test_handshake$|v379 LC2: a claimed identity cannot be read before the handshake is ESTABLISHED
+LC4|^test_handshake$|v379 LC2: the responder's peer is the initiator's identity, zero-padded
+LC5|^test_handshake$|v379 LC2: ...and the refusal leaves a zeroed buffer and length 0
+LC6|^test_handshake$|v379 LC3: decode_client_hello with a NULL consumed fails and zeroes *out
+LC7|^test_handshake$|v379 LC3: decode_server_hello with a NULL consumed fails and zeroes *out
+LC8|^test_handshake$|v379 LC3: decode_client_auth with a NULL consumed fails and zeroes *out
+LC9|^test_handshake$|v379 LC4: mlkem_encaps with a NULL ss fails and zeroes ct
+LC10|^test_handshake$|v379 LC4: mlkem_encaps with a NULL ct fails and zeroes ss
+LC11|^test_no_init$|NO-INIT: secret memory can be had in a program that never called sodium_init
+LC12|^consumer_cxx$|CONSUMER-CXX: a C++17 program did not compile and link against the library
+LC13|^consumer_cxx$|CONSUMER-CXX: a C++17 program that calls a function from each of the ten headers did not compile and link

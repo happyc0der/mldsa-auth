@@ -1,11 +1,37 @@
 cmake_minimum_required(VERSION 3.20)
 project(mldsa-auth C)
 
+# --- Used from another project (V4-379) -------------------------------------
+# add_subdirectory() or FetchContent from a program of your own gives you the
+# protocol library, `mldsa::core`, and nothing else: no daemon, no tests, no
+# benchmarks, no SQLite, and this project's -Werror stays off your compiler.
+# Built on its own, everything is on, as it always was. docs/library.md is the
+# guide. (PROJECT_IS_TOP_LEVEL is CMake 3.21; this project states 3.20.)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(MLDSA_IS_TOP_LEVEL ON)
+else()
+  set(MLDSA_IS_TOP_LEVEL OFF)
+endif()
+option(MLDSA_BUILD_APPS "Build the daemon, its clients and the reference programs" ${MLDSA_IS_TOP_LEVEL})
+option(MLDSA_BUILD_TESTS "Build and register the tests (needs MLDSA_BUILD_APPS)" ${MLDSA_IS_TOP_LEVEL})
+option(MLDSA_BUILD_BENCH "Build the benchmarks (needs MLDSA_BUILD_APPS)" ${MLDSA_IS_TOP_LEVEL})
+option(MLDSA_WERROR "Compile this project's own code with -Werror" ${MLDSA_IS_TOP_LEVEL})
+if((MLDSA_BUILD_TESTS OR MLDSA_BUILD_BENCH) AND NOT MLDSA_BUILD_APPS)
+  message(FATAL_ERROR "MLDSA_BUILD_TESTS and MLDSA_BUILD_BENCH need MLDSA_BUILD_APPS=ON: "
+                      "the tests and the benchmarks link the daemon's libraries")
+endif()
+if(EMSCRIPTEN AND NOT (MLDSA_BUILD_APPS AND MLDSA_BUILD_TESTS))
+  message(FATAL_ERROR "the WebAssembly build is the browser client and its tests: "
+                      "it is built on its own, with MLDSA_BUILD_APPS and MLDSA_BUILD_TESTS on")
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(NOT CMAKE_BUILD_TYPE)
+# The build type is the top-level project's to choose. Defaulting it to Debug
+# inside someone else's build would hand them an unoptimised library.
+if(MLDSA_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
 
@@ -72,6 +98,12 @@ set(MLDSA_HARDENING_FLAGS
   -Werror
   -fstack-protector-strong
 )
+# V4-379: -Werror is this project's rule for its own builds. Inside another
+# project's build the compiler is theirs, and a warning a newer compiler adds
+# should not stop it. MLDSA_WERROR is ON when this is the top-level project.
+if(NOT MLDSA_WERROR)
+  list(REMOVE_ITEM MLDSA_HARDENING_FLAGS -Werror)
+endif()
 
 # --- Link-time hardening (V4-11, spec 16; audit finding F4) ---------------
 # PIE, full RELRO and BIND_NOW, and a non-executable stack. Measured before
@@ -209,13 +241,19 @@ endif()
 # --- Test discovery ---------------------------------------------------------
 # Declared at the top level (not only in tests/CMakeLists.txt) so `ctest`
 # can discover tests from the repo root once Step 2 adds them.
-enable_testing()
+if(MLDSA_BUILD_TESTS)
+  enable_testing()
+endif()
 
 add_subdirectory(src)
-add_subdirectory(apps)
-add_subdirectory(tests)
-if(NOT EMSCRIPTEN)
-  add_subdirectory(bench)
-else()
+if(MLDSA_BUILD_APPS)
+  add_subdirectory(apps)
+endif()
+if(MLDSA_BUILD_TESTS)
+  add_subdirectory(tests)
+endif()
+if(EMSCRIPTEN)
   add_subdirectory(web)
+elseif(MLDSA_BUILD_BENCH)
+  add_subdirectory(bench)
 endif()

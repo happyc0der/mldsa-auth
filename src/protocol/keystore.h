@@ -7,6 +7,13 @@
 #include "mldsa_wrap.h" /* MLDSA_PUBLIC_KEY_BYTES */
 #include "transcript.h" /* WIRE_ID_MIN_LEN / WIRE_ID_MAX_LEN */
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Trust-on-first-use (TOFU) public key pinning store (spec §6.2), v1:
  * in-memory only, fixed capacity.
@@ -75,5 +82,9 @@ keystore_status_t keystore_lookup(const keystore_t *ks, const uint8_t *id, size_
 
 /* Number of pinned identities. */
 size_t keystore_count(const keystore_t *ks);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_PROTOCOL_KEYSTORE_H */

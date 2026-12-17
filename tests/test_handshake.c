@@ -3591,6 +3591,218 @@ static void test_step4_store_api(void) {
     handshake_pending_store_wipe(&s);
 }
 
+
+/* =========================================================================
+ * V4-379 -- what a program of someone else's can rely on (docs/library.md).
+ * LC1  a COPY of a pending store is refused, and wiping one touches nothing
+ *      but the copy
+ * LC2  handshake_get_peer_id: the proved identity, and only once it is proved
+ * LC3  "on any failure, *out is zeroed" holds for a NULL `consumed` too
+ * LC4  mlkem_encaps zeroes the buffer it WAS given when the other is NULL
+ * Every store here is alive for as long as its copy is used, so a build
+ * without the fix fails a named check and reads no freed memory.
+ * ======================================================================= */
+static int all_bytes(const void *b, size_t n, uint8_t v) {
+    const uint8_t *p = (const uint8_t *)b;
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] != v) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void test_v379_library_contract(void) {
+    static const uint8_t HID[WIRE_HANDSHAKE_ID_LEN] = {0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58,
+                                                      0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60};
+    static const uint8_t HID2[WIRE_HANDSHAKE_ID_LEN] = {0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78,
+                                                       0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80};
+    uint8_t digest[HANDSHAKE_TRANSCRIPT_HASH_BYTES];
+    memset(digest, 0x3c, sizeof(digest));
+
+    /* ---- LC1: an INLINE store and a copy of it ------------------------- */
+    {
+        handshake_pending_store_t *orig = malloc(sizeof(*orig));
+        handshake_pending_store_t *copy = malloc(sizeof(*copy));
+        if (orig == NULL || copy == NULL) {
+            fatal("malloc");
+        }
+        clock_reset();
+        store_fresh(orig, 8);
+        CHECK(handshake_pending_insert(orig, HID, digest) == PENDING_OK &&
+                  handshake_pending_active_count(orig) == 1,
+              "v379 LC1: a store is usable where it was initialized");
+        memcpy(copy, orig, sizeof(*copy)); /* what a struct assignment or a growing vector does */
+
+        CHECK(handshake_pending_active_count(copy) == 0, "v379 LC1: a copy of a store counts nothing");
+        CHECK(handshake_pending_insert(copy, HID2, digest) == PENDING_ERR_INVALID_ARG,
+              "v379 LC1: an insert through a copy of a store is refused");
+        uint8_t got[HANDSHAKE_TRANSCRIPT_HASH_BYTES];
+        memset(got, 0xAA, sizeof(got));
+        CHECK(handshake_pending_get_digest(copy, HID, got) == PENDING_ERR_INVALID_ARG &&
+                  all_bytes(got, sizeof(got), 0),
+              "v379 LC1: a lookup through a copy is refused and returns no digest");
+        handshake_ctx_t ctx;
+        CHECK(handshake_responder_init(&ctx, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, copy) == HANDSHAKE_ERR_INVALID_ARG &&
+                  handshake_get_state(&ctx) == HANDSHAKE_STATE_FAILED,
+              "v379 LC1: a responder cannot be initialized over a copy of a store");
+        handshake_ctx_wipe(&ctx);
+        pending_slot_state_t st = PENDING_SLOT_FREE;
+        uint8_t fails = 9;
+        CHECK(handshake_pending_inspect(orig, HID2, &st, &fails) == PENDING_ERR_NOT_FOUND,
+              "v379 LC1: nothing was written to the original through the copy");
+
+        /* Wiping the copy: the copy is zeroed, the original keeps its entry. */
+        handshake_pending_store_wipe(copy);
+        CHECK(all_bytes(copy, sizeof(*copy), 0), "v379 LC1: wiping a copy zeroes the copy");
+        CHECK(handshake_pending_active_count(orig) == 1 &&
+                  handshake_pending_get_digest(orig, HID, got) == PENDING_OK &&
+                  memcmp(got, digest, sizeof(got)) == 0,
+              "v379 LC1: wiping a copy of an inline store leaves the original's entries alone");
+        handshake_pending_store_wipe(orig);
+        CHECK(all_bytes(orig, sizeof(*orig), 0), "v379 LC1: the original is still wiped by its own wipe");
+        free(copy);
+        free(orig);
+    }
+
+    /* ---- LC1: an EXTERNAL array and a copy of the store over it -------- */
+    {
+        static handshake_pending_entry_t slots[4];
+        handshake_pending_store_t orig, copy;
+        clock_reset();
+        CHECK(handshake_pending_store_init_ext(&orig, slots, 4, TEST_TTL_MS, test_clock_fn, &g_clock) == PENDING_OK &&
+                  handshake_pending_insert(&orig, HID, digest) == PENDING_OK,
+              "v379 LC1: an external-array store takes an entry");
+        memcpy(&copy, &orig, sizeof(copy));
+        CHECK(handshake_pending_insert(&copy, HID2, digest) == PENDING_ERR_INVALID_ARG,
+              "v379 LC1: a copy of an external-array store is refused too");
+        handshake_pending_store_wipe(&copy);
+        CHECK(!all_bytes(slots, sizeof(slots), 0) && handshake_pending_active_count(&orig) == 1,
+              "v379 LC1: wiping a copy leaves the caller's array to the store that owns it");
+        handshake_pending_store_wipe(&orig);
+        CHECK(all_bytes(slots, sizeof(slots), 0), "v379 LC1: the owning store's wipe still zeroes the caller's array");
+    }
+
+    /* ---- LC2: who the peer is, and when that may be asked --------------- */
+    {
+        handshake_pending_store_t *store = malloc(sizeof(*store));
+        if (store == NULL) {
+            fatal("malloc");
+        }
+        clock_reset();
+        store_fresh(store, 8);
+        pair_t p;
+        pair_init(&p, store, &g_ks);
+        uint8_t who[WIRE_ID_MAX_LEN];
+        size_t who_len = 99;
+
+        CHECK(pair_to_client_auth(&p) == HANDSHAKE_OK, "v379 LC2: the pair reaches ClientAuth");
+        /* The responder has READ alice's name and has not yet seen her signature. */
+        memset(who, 0xAA, sizeof(who));
+        who_len = 99;
+        CHECK(handshake_get_peer_id(&p.res, who, &who_len) == HANDSHAKE_ERR_UNEXPECTED_STATE,
+              "v379 LC2: a claimed identity cannot be read before the handshake is ESTABLISHED");
+        CHECK(all_bytes(who, sizeof(who), 0) && who_len == 0,
+              "v379 LC2: ...and the refusal leaves a zeroed buffer and length 0");
+
+        CHECK(pair_finish_both(&p) == HANDSHAKE_OK, "v379 LC2: the pair is ESTABLISHED");
+        memset(who, 0xAA, sizeof(who));
+        who_len = 99;
+        CHECK(handshake_get_peer_id(&p.res, who, &who_len) == HANDSHAKE_OK && who_len == sizeof(ID_A) &&
+                  memcmp(who, ID_A, sizeof(ID_A)) == 0 &&
+                  all_bytes(who + sizeof(ID_A), sizeof(who) - sizeof(ID_A), 0),
+              "v379 LC2: the responder's peer is the initiator's identity, zero-padded");
+        memset(who, 0xAA, sizeof(who));
+        who_len = 99;
+        CHECK(handshake_get_peer_id(&p.ini, who, &who_len) == HANDSHAKE_OK && who_len == sizeof(ID_B) &&
+                  memcmp(who, ID_B, sizeof(ID_B)) == 0,
+              "v379 LC2: the initiator's peer is the identity it dialed");
+
+        memset(who, 0xAA, sizeof(who));
+        who_len = 99;
+        CHECK(handshake_get_peer_id(NULL, who, &who_len) == HANDSHAKE_ERR_INVALID_ARG &&
+                  all_bytes(who, sizeof(who), 0) && who_len == 0,
+              "v379 LC2: a NULL context is INVALID_ARG with both outputs zeroed");
+        memset(who, 0xAA, sizeof(who));
+        CHECK(handshake_get_peer_id(&p.res, who, NULL) == HANDSHAKE_ERR_INVALID_ARG && all_bytes(who, sizeof(who), 0),
+              "v379 LC2: a NULL length is INVALID_ARG with the buffer zeroed");
+        who_len = 99;
+        CHECK(handshake_get_peer_id(&p.res, NULL, &who_len) == HANDSHAKE_ERR_INVALID_ARG && who_len == 0,
+              "v379 LC2: a NULL buffer is INVALID_ARG with the length zeroed");
+
+        pair_wipe(&p);
+        memset(who, 0xAA, sizeof(who));
+        who_len = 99;
+        CHECK(handshake_get_peer_id(&p.res, who, &who_len) == HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  all_bytes(who, sizeof(who), 0) && who_len == 0,
+              "v379 LC2: a wiped context names nobody");
+
+        /* A handshake that FAILED after the name was read: a forged ClientAuth
+         * three times over, the limit. */
+        pair_init(&p, store, &g_ks);
+        CHECK(pair_to_client_auth(&p) == HANDSHAKE_OK, "v379 LC2: a second pair reaches ClientAuth");
+        p.ca[p.ca_len - 1] ^= 0x01;
+        handshake_status_t last = HANDSHAKE_OK;
+        for (unsigned i = 0; i < HANDSHAKE_AUTH_FAILURE_LIMIT; i++) {
+            last = handshake_responder_verify_client_auth(&p.res, p.ca, p.ca_len);
+        }
+        memset(who, 0xAA, sizeof(who));
+        who_len = 99;
+        CHECK(last == HANDSHAKE_ERR_AUTH_FAILURE_LIMIT && handshake_get_state(&p.res) == HANDSHAKE_STATE_FAILED &&
+                  handshake_get_peer_id(&p.res, who, &who_len) == HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  all_bytes(who, sizeof(who), 0) && who_len == 0,
+              "v379 LC2: a FAILED handshake names nobody, though it read a name");
+        pair_wipe(&p);
+        handshake_pending_store_wipe(store);
+        free(store);
+    }
+
+    /* ---- LC3: the decoders' "on any failure, *out is zeroed" ------------ */
+    {
+        static uint8_t buf[SERVER_HELLO_MAX_ENCODED_LEN];
+        size_t len = 0, consumed = 0;
+        client_hello_t ch_in, ch_out;
+        make_client_hello(&ch_in, 5, 0x10);
+        CHECK(encode_client_hello(&ch_in, buf, sizeof(buf), &len) == 0, "v379 LC3: a ClientHello to decode");
+        memset(&ch_out, 0xAA, sizeof(ch_out));
+        CHECK(decode_client_hello(buf, len, &ch_out, NULL) != 0 && all_bytes(&ch_out, sizeof(ch_out), 0),
+              "v379 LC3: decode_client_hello with a NULL consumed fails and zeroes *out");
+        CHECK(decode_client_hello(buf, len, &ch_out, &consumed) == 0 && consumed == len,
+              "v379 LC3: ...and the same bytes decode when it is given");
+
+        server_hello_t sh_in, sh_out;
+        make_server_hello(&sh_in, 5, (uint16_t)MLDSA_SIGNATURE_MAX_BYTES, 0x20);
+        CHECK(encode_server_hello(&sh_in, buf, sizeof(buf), &len) == 0, "v379 LC3: a ServerHello to decode");
+        memset(&sh_out, 0xAA, sizeof(sh_out));
+        CHECK(decode_server_hello(buf, len, &sh_out, NULL) != 0 && all_bytes(&sh_out, sizeof(sh_out), 0),
+              "v379 LC3: decode_server_hello with a NULL consumed fails and zeroes *out");
+
+        client_auth_t ca_in, ca_out;
+        make_client_auth(&ca_in, (uint16_t)MLDSA_SIGNATURE_MAX_BYTES, 0x30);
+        CHECK(encode_client_auth(&ca_in, buf, sizeof(buf), &len) == 0, "v379 LC3: a ClientAuth to decode");
+        memset(&ca_out, 0xAA, sizeof(ca_out));
+        CHECK(decode_client_auth(buf, len, &ca_out, NULL) != 0 && all_bytes(&ca_out, sizeof(ca_out), 0),
+              "v379 LC3: decode_client_auth with a NULL consumed fails and zeroes *out");
+    }
+
+    /* ---- LC4: mlkem_encaps and the buffer it was given ------------------ */
+    {
+        mlkem_keypair_t kem;
+        if (mlkem_keypair_generate(&kem) != 0) {
+            fatal("mlkem_keypair_generate");
+        }
+        static uint8_t ct[MLKEM_CIPHERTEXT_BYTES];
+        uint8_t ss[MLKEM_SHARED_SECRET_BYTES];
+        memset(ct, 0xAA, sizeof(ct));
+        CHECK(mlkem_encaps(ct, NULL, kem.public_key) != 0 && all_bytes(ct, sizeof(ct), 0),
+              "v379 LC4: mlkem_encaps with a NULL ss fails and zeroes ct");
+        memset(ss, 0xAA, sizeof(ss));
+        CHECK(mlkem_encaps(NULL, ss, kem.public_key) != 0 && all_bytes(ss, sizeof(ss), 0),
+              "v379 LC4: mlkem_encaps with a NULL ct fails and zeroes ss");
+        mlkem_keypair_free(&kem);
+    }
+}
+
 static void run_step4_tests(void) {
     if (mldsa_keypair_generate(&g_kp_a) != 0 || mldsa_keypair_generate(&g_kp_b) != 0 ||
         mldsa_keypair_generate(&g_kp_c) != 0) {
@@ -3642,6 +3854,7 @@ static void run_step4_tests(void) {
     test_step4_store_api();
     test_step4_external_ledger();
     test_step4_lookup_callback();                     /* store API hygiene */
+    test_v379_library_contract();               /* V4-379 LC1-LC5 */
 
     mldsa_keypair_free(&g_kp_a);
     mldsa_keypair_free(&g_kp_b);

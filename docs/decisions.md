@@ -24705,3 +24705,111 @@ No specification text changed. REPRODUCE cites V4-377's runs: CI
 Counts: 958 mutations, 181 campaigns, 1010 anchors; 882 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636, F644 and F872 open); spec v1.135, 187 errata; 67 tests.
+
+## V4-379: the library in a program of someone else's (F883 to F893)
+
+**The first of the six reviews, taken as a step.** The owner means to use
+the protocol library in programs and protocols of their own, in C and in
+C++. The review did what such a program does: a second project that adds
+this tree and links the library, a C++ translation unit that includes its
+headers, a program that never heard of libsodium. Each of the first four
+stopped before it ran. Every finding below was reproduced here before it
+was recorded.
+
+- **F883 (Medium): the library could not be built into another project.**
+  `bench/` and `apps/authd/` named their files from the top of the build,
+  which is the other project's. And once that was mended, adding the tree
+  built the daemon, SQLite and every test into it. `PROJECT_SOURCE_DIR`
+  now; `MLDSA_BUILD_APPS`, `MLDSA_BUILD_TESTS`, `MLDSA_BUILD_BENCH` and
+  `MLDSA_WERROR`, on when this is the top project and off when it is not;
+  the target has the alias `mldsa::core`.
+- **F884 (Low): the tree did not configure under CMake 3.20**, its
+  declared minimum: an `ExternalProject` argument from 3.24.
+- **F885 (Low): libsodium was built by `cc`, whatever the tree's compiler
+  was, and without position-independent code**, so a shared object that
+  contained the library did not link.
+- **F886 (Medium): no header could be used from C++.** `extern "C"` in all
+  ten.
+- **F887 (Medium): a program that had not called `sodium_init()` was
+  ended by `abort()` at its first key.** `secure_mem_alloc` calls it.
+- **F888 (Medium): a pending store that was copied or moved went on
+  using the memory of the one it was copied from.** A store records its
+  own address, and every entry point refuses a copy.
+- **F889 (Low): there was no way to ask which identity the peer had
+  proved.** `handshake_get_peer_id`, which answers only once the
+  handshake is ESTABLISHED. An addition to the API, and the owner's to
+  decline.
+- **F890 (Info): four functions left their outputs as they were on one
+  failure their headers said zeroed them.**
+- **F891 (Info): three things a caller must know were in no header.**
+- **F892 (Medium, open): the identity key signs a bare 32-byte digest
+  under an empty ML-DSA context, and `mldsa_sign` is exported.** A
+  program that also answers "sign this challenge" with its identity key
+  signs handshakes for whoever asks; the review's program does it, and it
+  was rerun here: a stranger reaches ESTABLISHED as alice. Nothing in the
+  daemon uses a key twice. In this step: the rule, in the guide. The next
+  step adds a function for a program's own signatures. A context in the
+  handshake's own signature changes the wire and is the owner's.
+- **F893 (Info, recorded): what the library does not do for the program
+  that links it**, fourteen items, each in the guide with what to do
+  about it: no symbol prefix, no version number, no installed package, no
+  thread safety beyond what is stated, and the rest. A prefix and a
+  version are breaking or lasting choices and are the owner's.
+
+**`docs/library.md` is new**: how to add the library to a project, the
+ten headers, who owns which memory and which call releases it, the three
+rules the API cannot enforce, and the limits above. `examples/consumer/`
+is the second project the review wrote, kept: a C program, a C++ program
+and a shared object, each linking `mldsa::core`.
+
+**What tests it.** Four checks in `test_handshake` (LC1 to LC4); two new
+CTests, `test_no_init` (a program that never calls `sodium_init`) and
+`consumer_cxx` (the example and a file that calls into each of the ten
+headers, compiled as C++17); and `tests/consumer_subproject.sh`, which
+builds the second project against this tree and carries controls for the
+`extern "C"`, the `bench/` paths and, when asked, position-independent
+code. It builds both dependencies again, so it is not a CTest: CI's
+offline-build job runs it and refuses a skip. Campaign v212, thirteen
+mutants.
+
+Checks. Campaign v212 in an ASan tree built as the nightly builds it: 13
+of 13 killed, each by its named line, the clean suite passing before and
+after. The step changes files that 31 mutants of earlier campaigns
+mutate; all 31 were rerun in the same kind of tree and all are killed,
+29 by their named lines, v24's M6 by ASan and v24's M8 at compile time,
+as the allow-list has them. Under CMake 3.20.5 the tree configures,
+builds and passes its suite, 64 of 64. `tests/consumer_subproject.sh`
+passes with gcc, with clang, and with `MLDSA_CONSUMER_SLOW=1`, whose
+control builds a libsodium without position-independent code and shows
+the shared object failing to link. The suite in a Linux container, as
+root: 64 of 64 in Debug, Release with gcc, ASan and UBSan, and 99 of 99
+in the fuzz tree; `authd_e2e` also as `nobody`.
+
+**That run found a defect in this step's own test.** `consumer_cxx` left
+its two programs in the build tree, so after a suite the Debug tree read
+as stale to `tools/check_build_current.sh` and the sanitizer link gate
+counted 47 and 48 executables where it had counted 45 and 46. The test
+now builds them in a temporary directory outside the tree and fails if
+it leaves an executable in the tree. Control, one run: with the old
+output path put back it ends on its new FAIL line. After that change the
+test was rerun in all five trees, LC12 and LC13 were rerun against the
+changed script (both killed), and each of the five trees was shown to be
+current after its suite, with 45 and 46 executables carrying their
+sanitizer.
+
+**Not run here**: macOS, the WebAssembly and browser jobs, ProVerif, and
+the workflows on GitHub's runners. CI's offline-build job gains a step
+and the nightly's matrix a campaign; both parse as YAML, and neither has
+run where it will run.
+
+No specification text changed. REPRODUCE's count of executables carrying
+a sanitizer was one behind the trees before this step (43 and 44 where
+the link gate printed 44 and 45 at V4-378); it is now 45 (ASan) and 46
+(UBSan), as the gate prints them. REPRODUCE cites V4-377's runs: CI
+47035644600 (16/16) and nightly 50023853863 (196/196) on 8a94631.
+**Neither V4-378 nor this step has run on GitHub's runners.**
+
+Counts: 971 mutations, 182 campaigns, 1025 anchors; 893 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636, F644, F872 and F892 open); spec v1.135, 187 errata; 69
+tests.

@@ -8,6 +8,13 @@
                          * constant, not redefined here (Step 3 plan
                          * decision 6). */
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Deterministic wire-format serialization and transcript hashing for the
  * three handshake messages (spec-v2 §6.3.1): ClientHello, ServerHello,
@@ -187,5 +194,9 @@ int transcript_hash_client_auth(const uint8_t *client_hello_bytes, size_t ch_len
 int transcript_handshake_id(const uint8_t *client_hello_bytes, size_t ch_len,
                              const uint8_t *server_hello_bytes, size_t sh_len,
                              uint8_t out[16]);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_PROTOCOL_TRANSCRIPT_H */

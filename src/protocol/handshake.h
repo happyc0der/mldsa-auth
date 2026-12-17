@@ -11,6 +11,13 @@
 #include "mlkem_wrap.h"
 #include "transcript.h"
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * In-process ML-DSA-65 mutual-authentication handshake state machine
  * (spec-v2 §6.3): no transport, no session-layer traffic.
@@ -180,7 +187,22 @@ typedef struct {
     uint64_t ttl_ms;
     handshake_clock_fn clock_fn;
     void *clock_ctx;
+    /* V4-379: the address this store was initialized AT. A store initialized
+     * with _init points into itself (slots == entries), so a copy of it -- a
+     * struct assignment, a return by value, a std::vector that grew -- held
+     * a pointer into the original, and used after the original was gone it
+     * read and wrote freed memory. store_usable() now requires self == the
+     * address it is called with, so a copy is unusable, as a wiped store
+     * is. */
+    const void *self;
 } handshake_pending_store_t;
+
+/* A STORE MUST NOT BE COPIED OR MOVED once it is initialized (V4-379). Keep
+ * it where it was initialized and pass its address. A copy is not a second
+ * store: every call on it fails (PENDING_ERR_INVALID_ARG; a responder init
+ * given it fails with HANDSHAKE_ERR_INVALID_ARG; active_count is 0), and
+ * wiping it zeroes the copy and nothing else. To put a store somewhere
+ * else, wipe it and initialize a new one there. */
 
 /* Initializes an empty store. 1 <= capacity <= HANDSHAKE_PENDING_MAX and
  * ttl_ms > 0, else PENDING_ERR_INVALID_ARG (store left unusable). */
@@ -207,7 +229,9 @@ pending_status_t handshake_pending_store_init_ext(handshake_pending_store_t *s,
                                                   handshake_clock_fn clock_fn,
                                                   void *clock_ctx);
 
-/* Zeroes the whole store (idempotent). */
+/* Zeroes the whole store (idempotent). Called on a COPY of a store, it
+ * zeroes that copy alone: the array the copy points at belongs to the
+ * original, or to nobody any more. */
 void handshake_pending_store_wipe(handshake_pending_store_t *s);
 
 /* Sweeps expired entries first, then inserts an ACTIVE entry with
@@ -371,7 +395,20 @@ typedef struct {
 
 /* Init must be called on fresh (or handshake_ctx_wipe'd) storage.
  * On success -> NEW. On failure the context is left FAILED and unusable.
- * local_keypair/keystore must outlive the context. */
+ * local_keypair/keystore must outlive the context.
+ *
+ * EVERY CONTEXT THAT WAS GIVEN TO AN INIT FUNCTION MUST BE GIVEN TO
+ * handshake_ctx_wipe(), whatever became of it (V4-379). A FAILED context
+ * has wiped its secrets and still owns the memory its keys were in; only
+ * the wipe returns it. Secret memory is a limited resource -- each block
+ * is several mappings, and a process has a limit on those -- so a server
+ * that drops failed contexts unwiped ends by refusing every handshake
+ * with HANDSHAKE_ERR_RESOURCE_EXHAUSTED. (session_init_from_handshake()
+ * wipes the context it consumes.)
+ *
+ * handshake_ctx_wipe() itself needs storage that an init function, a
+ * previous wipe, or a memset to zero has written: on a context that was
+ * only declared it frees whatever the stack held. */
 handshake_status_t handshake_initiator_init(handshake_ctx_t *ctx,
                                             const uint8_t *local_id, size_t local_id_len,
                                             const mldsa_keypair_t *local_keypair,
@@ -415,6 +452,24 @@ handshake_status_t handshake_get_role(const handshake_ctx_t *ctx, handshake_role
  * ESTABLISHED; otherwise returns UNEXPECTED_STATE with the output zeroed. */
 handshake_status_t handshake_get_handshake_id(const handshake_ctx_t *ctx,
                                               uint8_t handshake_id_out[WIRE_HANDSHAKE_ID_LEN]);
+
+/* Copies the PEER's identity: WHO this handshake authenticated (V4-379).
+ * For a responder it is the identity the ClientHello claimed and sig_A then
+ * proved; for an initiator, the identity it dialed and sig_B proved. A
+ * responder that serves many identities through one lookup callback has no
+ * other way to learn it from this API.
+ *
+ * Succeeds ONLY in ESTABLISHED, where the identity has been proved: in every
+ * other state it returns UNEXPECTED_STATE, with id_out zeroed and
+ * *id_len_out 0, so an identity that was only claimed cannot be read by
+ * mistake. id_out must hold WIRE_ID_MAX_LEN bytes; the identity is the first
+ * *id_len_out of them (1..64) and is not NUL-terminated.
+ *
+ * Read it BEFORE session_init_from_handshake(), which consumes the context.
+ * An initiator's ESTABLISHED is optimistic about delivery (see above), not
+ * about identity: the responder's signature was verified before it. */
+handshake_status_t handshake_get_peer_id(const handshake_ctx_t *ctx,
+                                         uint8_t id_out[WIRE_ID_MAX_LEN], size_t *id_len_out);
 
 /* --- Initiator ----------------------------------------------------------- */
 
@@ -508,5 +563,9 @@ handshake_status_t handshake_session_key_s2c(const handshake_ctx_t *ctx, const u
  * transcript containing its own fresh nonce). False for an initiator in
  * ESTABLISHED (optimistic) and in every other state. */
 bool handshake_is_peer_confirmed(const handshake_ctx_t *ctx);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_PROTOCOL_HANDSHAKE_H */

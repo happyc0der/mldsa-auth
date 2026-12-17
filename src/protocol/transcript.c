@@ -205,6 +205,10 @@ int encode_client_auth(const client_auth_t *msg, uint8_t *out, size_t out_cap, s
 
 int decode_client_hello(const uint8_t *buf, size_t len, client_hello_t *out, size_t *consumed) {
     if (buf == NULL || out == NULL || consumed == NULL) {
+        /* V4-379: "on any failure, *out is zeroed" includes this one. */
+        if (out != NULL) {
+            memset(out, 0, sizeof(*out));
+        }
         return -1;
     }
     memset(out, 0, sizeof(*out));
@@ -266,6 +270,10 @@ fail:
 
 int decode_server_hello(const uint8_t *buf, size_t len, server_hello_t *out, size_t *consumed) {
     if (buf == NULL || out == NULL || consumed == NULL) {
+        /* V4-379: "on any failure, *out is zeroed" includes this one. */
+        if (out != NULL) {
+            memset(out, 0, sizeof(*out));
+        }
         return -1;
     }
     memset(out, 0, sizeof(*out));
@@ -340,6 +348,10 @@ fail:
 
 int decode_client_auth(const uint8_t *buf, size_t len, client_auth_t *out, size_t *consumed) {
     if (buf == NULL || out == NULL || consumed == NULL) {
+        /* V4-379: "on any failure, *out is zeroed" includes this one. */
+        if (out != NULL) {
+            memset(out, 0, sizeof(*out));
+        }
         return -1;
     }
     memset(out, 0, sizeof(*out));

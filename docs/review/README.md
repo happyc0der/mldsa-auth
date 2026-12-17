@@ -49,7 +49,7 @@ system, which decides who may enroll.
    gate (`tools/audit/check_claim_map.py`, in CI) fails if anything the map
    cites stops existing.
 2. [The threat model](../v4/threat-model.md) and [the audit
-   register](../v4/audit.md). 882 findings (F0–F882), with severity, evidence and
+   register](../v4/audit.md). 893 findings (F0–F893), with severity, evidence and
    disposition; no F16 was ever assigned. The open ones are listed below.
 3. The two specifications. The deployment spec's §20 lists 187 errata, each
    citing the finding that forced it.
@@ -60,9 +60,9 @@ system, which decides who may enroll.
 
 ## What "verified" means here
 
-- **Tests** are named checks, not exit codes. The suite is 67 tests with the
+- **Tests** are named checks, not exit codes. The suite is 69 tests with the
   browser client, run under ASan and UBSan on Linux and macOS in CI.
-- **Mutations**: 958 committed defects in 181 campaigns, each of which must be
+- **Mutations**: 971 committed defects in 182 campaigns, each of which must be
   caught *by a named check*. The nightly runs all of them. Since V4-14a a
   mutation the compiler refuses no longer counts as caught unless the
   compiler is the check; that change found two properties no test had been
@@ -97,13 +97,14 @@ page said only F91 until V4-38, F120):
 | F15 | Info | v1's x86_64 performance target was never measured on x86_64, and v1's code is gone, so it cannot be |
 | F17 | Med | Req 4.9 (no secret-dependent control flow) is partly pinned: since V4-15b a gate fails if a constant-time comparison site stops using one, but nothing measures timing. Req 4.8, its other half, closed in V4-11. Since V4-65 one path is measured, §7.3's decoy flow (`bench_decoy`), and it found F135 |
 
-Eighteen more are open in the register, each with its reasons there. This list
+Nineteen more are open in the register, each with its reasons there. This list
 was missing all of them until V4-266, and since V4-268
 `tools/audit/check_claim_map.py` fails if a row the register marks OPEN has
 no row here:
 
 | Finding | Severity | In one line |
 |---|---|---|
+| F892 | Med | The identity key signs a bare 32-byte digest under an empty ML-DSA context, and `mldsa_sign` is exported: a program of the owner's that also signs a peer's challenges with that key signs handshakes for whoever asks. Nothing in the daemon does. Since V4-379 [docs/library.md](../library.md) states the rule (the identity key signs handshakes and nothing else). A function for a program's own signatures is the next step's; the owner's: whether the handshake's signature takes a context, which changes the wire |
 | F273 | Med | A daemon that refuses its configuration is restarted every two seconds for ever, and the unit never shows as failed; recommended (review 66): a start limit, 5 starts in 120 s, with `RequiresMountsFor=` |
 | F309 | Med | The operator's loopback listener is outside the rate limiter, the per-address cap and Req 12; recommended: its own connection cap |
 | F288 | Low | On server-class shared hardware the pin's 10 µs time floor is below the lookup's 99th percentile |

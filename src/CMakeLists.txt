@@ -19,6 +19,12 @@ target_include_directories(mldsa_core PUBLIC
 
 target_link_libraries(mldsa_core PUBLIC oqs sodium)
 
+# V4-379: the name a program of your own links -- target_link_libraries(app
+# PRIVATE mldsa::core) -- whether this tree was added with add_subdirectory()
+# or fetched. An ALIAS, so a misspelling is a configure error and not a
+# linker flag.
+add_library(mldsa::core ALIAS mldsa_core)
+
 target_compile_options(mldsa_core PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
 target_compile_definitions(mldsa_core PRIVATE ${MLDSA_HARDENING_DEFS})
 target_link_options(mldsa_core PUBLIC ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})

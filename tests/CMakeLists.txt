@@ -85,6 +85,44 @@ target_link_options(test_session PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENI
 
 add_test(NAME test_session COMMAND test_session)
 
+# V4-379: the library in a program that never calls sodium_init(). It links
+# mldsa_core and nothing else, as a program of someone else's would, and
+# must not call sodium_init() itself.
+add_executable(test_no_init test_no_init.c)
+target_link_libraries(test_no_init PRIVATE mldsa_core)
+target_compile_options(test_no_init PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
+target_compile_definitions(test_no_init PRIVATE ${MLDSA_HARDENING_DEFS})
+target_link_options(test_no_init PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
+add_test(NAME test_no_init COMMAND test_no_init)
+
+# V4-379: the library from C++ (tests/consumer_cxx.sh). The project is C and
+# enables no C++ in CMake; this looks for the C++ driver that belongs to the
+# C compiler -- clang++ beside clang, g++ beside gcc, c++ beside cc, version
+# suffix kept -- because a sanitizer tree needs the same compiler family at
+# the link. None found: the test says SKIP and passes.
+get_filename_component(_mldsa_cc_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+get_filename_component(_mldsa_cc_name "${CMAKE_C_COMPILER}" NAME)
+set(_mldsa_cxx_name "")
+if(_mldsa_cc_name MATCHES "^(.*)clang(-[0-9.]+)?$")
+  set(_mldsa_cxx_name "${CMAKE_MATCH_1}clang++${CMAKE_MATCH_2}")
+elseif(_mldsa_cc_name MATCHES "^(.*)gcc(-[0-9.]+)?$")
+  set(_mldsa_cxx_name "${CMAKE_MATCH_1}g++${CMAKE_MATCH_2}")
+elseif(_mldsa_cc_name STREQUAL "cc")
+  set(_mldsa_cxx_name "c++")
+endif()
+if(_mldsa_cxx_name)
+  find_program(MLDSA_CXX_FOR_TESTS NAMES ${_mldsa_cxx_name} HINTS "${_mldsa_cc_dir}" NO_DEFAULT_PATH)
+  find_program(MLDSA_CXX_FOR_TESTS NAMES ${_mldsa_cxx_name})
+else()
+  set(MLDSA_CXX_FOR_TESTS "MLDSA_CXX_FOR_TESTS-NOTFOUND")
+endif()
+add_test(NAME consumer_cxx
+         COMMAND /bin/sh ${CMAKE_CURRENT_SOURCE_DIR}/consumer_cxx.sh "${MLDSA_CXX_FOR_TESTS}"
+                 ${CMAKE_CURRENT_BINARY_DIR}/consumer_cxx.work ${PROJECT_SOURCE_DIR}
+                 $<TARGET_FILE:mldsa_core> $<TARGET_FILE:oqs> ${LIBSODIUM_LIBRARY} ${LIBSODIUM_INCLUDE_DIR}
+                 ${MLDSA_SANITIZE_FLAGS})
+set_tests_properties(consumer_cxx PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL: ")
+
 # Zero-allocation Gate 1 (spec §8 Step 5). counting_secure_mem.c defines all
 # three secure_mem_* symbols, so when this executable is linked against the
 # STATIC mldsa_core archive the linker never pulls in the library's own

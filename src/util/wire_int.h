@@ -4,6 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * Fixed-width big-endian integer read/write helpers used by the wire
  * format (Section 6.4's convention; Security Requirement 4.6: strict
@@ -34,5 +41,9 @@ int wire_int_read_u8(const uint8_t *buf, size_t len, uint8_t *out);
  * 0 on success, nonzero if `len` < 2 (nothing read, *out left
  * unmodified). */
 int wire_int_read_u16(const uint8_t *buf, size_t len, uint16_t *out);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_UTIL_WIRE_INT_H */

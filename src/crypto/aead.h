@@ -4,6 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* V4-379: these are C functions. Without this a C++ program that includes
+ * the header compiles and then fails at the link, looking for names C++
+ * has decorated. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /*
  * ChaCha20-Poly1305 session encrypt/decrypt, via libsodium. Uses the
  * IETF variant specifically (12-byte nonce, 16-byte tag) -- Section 6.4's
@@ -45,5 +52,9 @@ int aead_decrypt(uint8_t *msg, size_t *msg_len,
                   const uint8_t *ad, size_t ad_len,
                   const uint8_t nonce[AEAD_NONCE_BYTES],
                   const uint8_t key[AEAD_KEY_BYTES]);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* MLDSA_AUTH_CRYPTO_AEAD_H */

@@ -74,6 +74,14 @@ void mlkem_keypair_free(mlkem_keypair_t *kp) {
 int mlkem_encaps(uint8_t ct[MLKEM_CIPHERTEXT_BYTES], uint8_t ss[MLKEM_SHARED_SECRET_BYTES],
                  const uint8_t ek[MLKEM_PUBLIC_KEY_BYTES]) {
     if (ct == NULL || ss == NULL) {
+        /* V4-379: the buffer that WAS given is zeroed, as on every other
+         * failure. */
+        if (ct != NULL) {
+            memset(ct, 0, MLKEM_CIPHERTEXT_BYTES);
+        }
+        if (ss != NULL) {
+            sodium_memzero(ss, MLKEM_SHARED_SECRET_BYTES);
+        }
         return -1;
     }
     if (ek == NULL) {
