@@ -942,6 +942,29 @@ typedef struct {
     int     too_many;
 } list_ctx_t;
 
+/* V4-380, F895: a status and an audit event are words this daemon wrote, and
+ * they were sent as the store gave them. The store is a file: one put back
+ * from a copy somebody else kept, or written by anything that runs as the
+ * service's user, can hold other bytes there -- the schema's CHECK on status
+ * binds only a writer that leaves checks on, and `event` has none. A line
+ * feed in one added lines to the reply (a second DEVICE, an END, an OK), and
+ * an escape sequence went through authd_admin, which prints replies as they
+ * come, to root's terminal. So each is sent as ONE word, by the rule F396
+ * gave `detail`: a byte that is not printable ASCII, a space or '=' is a
+ * '.', and a value with nothing in it is '?'. */
+static void list_word(const char *s, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (const char *p = (s != NULL) ? s : ""; *p != '\0' && n + 1u < cap; p++) {
+        const unsigned char ch = (unsigned char)*p;
+        out[n++] = (ch > 0x20u && ch <= 0x7eu && ch != '=') ? (char)ch : '.';
+    }
+    if (n == 0u && cap > 1u) {
+        out[n++] = '?';
+    }
+    out[n] = '\0';
+}
+
 static int on_device(void *ctx, const uint8_t *handle, size_t handle_len,
                      const uint8_t *label, size_t label_len, const char *status,
                      int64_t enrolled_at, int64_t last_seen,
@@ -953,8 +976,10 @@ static int on_device(void *ctx, const uint8_t *handle, size_t handle_len,
     resp_hex(c->r, handle, handle_len);
     resp_add(c->r, " label=");
     resp_hex(c->r, label, label_len);
+    char st_word[33];
+    list_word(status, st_word, sizeof st_word);       /* F895: a device's */
     resp_add(c->r, " status=%s enrolled=%lld last_seen=%lld fp=",
-             (status != NULL) ? status : "?", (long long)enrolled_at, (long long)last_seen);
+             st_word, (long long)enrolled_at, (long long)last_seen);
     resp_hex(c->r, pk_fp, pk_fp_len);
     resp_add(c->r, "\n");
     c->n++;
@@ -968,9 +993,11 @@ static int on_user(void *ctx, const uint8_t *user_id, size_t user_id_len,
     if (c->n >= AUTHD_LIST_MAX) { c->too_many = 1; return 1; }
     resp_add(c->r, "USER user=");
     resp_hex(c->r, user_id, user_id_len);
+    char st_word[33];
+    list_word(status, st_word, sizeof st_word);       /* F895: a user's */
     resp_add(c->r, " role=%s status=%s created=%lld\n",
              (role == STORE_ROLE_OPERATOR) ? "operator" : "user",
-             (status != NULL) ? status : "?", (long long)created_at);
+             st_word, (long long)created_at);
     c->n++;
     return c->r->overflow ? 1 : 0;
 }
@@ -981,8 +1008,10 @@ static int on_audit(void *ctx, int64_t seq, int64_t at, const char *event,
 {
     list_ctx_t *c = (list_ctx_t *)ctx;
     if (c->n >= AUTHD_LIST_MAX) { c->too_many = 1; return 1; }
+    char ev_word[65];
+    list_word(event, ev_word, sizeof ev_word);        /* F895 */
     resp_add(c->r, "AUDIT seq=%lld at=%lld event=%s user=", (long long)seq, (long long)at,
-             (event != NULL) ? event : "?");
+             ev_word);
     resp_hex(c->r, user_id, user_id_len);
     resp_add(c->r, " handle=");
     resp_hex(c->r, handle, handle_len);
@@ -1113,6 +1142,16 @@ static ev_action_t h_backup(authd_app_t *app, authd_slot_t *slot, const req_t *r
         }
     }
     path[path_len] = 0;
+    /* V4-380, F898: not onto a name SQLite reads as part of a database. A
+     * file called <database>-journal is, to the next program that opens
+     * <database>, a transaction that was cut short: one that only reads
+     * (authd_admin audit-verify, the hourly check) fails on it, and the next
+     * start of this daemon deletes it. `BACKUP path=<store>-journal` was
+     * answered OK. The store's own path is not known here, and need not be:
+     * no copy of a store should carry any of the three endings. */
+    if (authd_backup_name_is_sidecar((const char *)path)) {
+        return send_err(slot, "malformed");
+    }
     const store_status_t bs = store_backup(app->store, (const char *)path);
     served_late(app);
     if (bs != STORE_OK) {

@@ -52,7 +52,16 @@ void mldsa_keypair_free(mldsa_keypair_t *kp);
  * kp->secret_key. Writes the signature into sig_out (caller-allocated,
  * at least MLDSA_SIGNATURE_MAX_BYTES bytes) and sets *sig_len to the
  * actual signature length. Returns 0 on success, nonzero on failure
- * (including a NULL/freed kp->secret_key). */
+ * (including a NULL/freed kp->secret_key).
+ *
+ * THIS IS THE HANDSHAKE'S SIGNATURE, AND A PROGRAM OF YOUR OWN SHOULD NOT
+ * CALL IT WITH AN IDENTITY KEY (V4-379, F892). It signs with ML-DSA's
+ * context string left empty, and the handshake's two signatures are made
+ * this way over a 32-byte SHA-256 digest. A program that signs 32 bytes
+ * somebody else chose with the same key ("sign this challenge") makes, for
+ * whoever chose them, a signature the handshake accepts: that person is then
+ * authenticated as the key's owner. For signatures of your own under an
+ * identity key use mldsa_sign_ctx() below, which cannot make one. */
 int mldsa_sign(uint8_t *sig_out, size_t *sig_len,
                const uint8_t *msg, size_t msg_len,
                const mldsa_keypair_t *kp);
@@ -65,6 +74,46 @@ int mldsa_sign(uint8_t *sig_out, size_t *sig_len,
 int mldsa_verify(const uint8_t *msg, size_t msg_len,
                   const uint8_t *sig, size_t sig_len,
                   const uint8_t public_key[MLDSA_PUBLIC_KEY_BYTES]);
+
+/* A PROGRAM'S OWN SIGNATURES UNDER AN IDENTITY KEY (V4-380, F892).
+ *
+ * These two sign and verify with a context string: 1 to
+ * MLDSA_CTX_MAX_BYTES bytes that name what the signature is for, say
+ * "example.org/door-unlock/v1". FIPS 204 puts the context in front of the
+ * message inside the signature scheme itself (what is signed is
+ * 0x00 || len(ctx) || ctx || msg), so:
+ *
+ *   - a signature made here never verifies as a handshake signature, and a
+ *     handshake signature never verifies here, whatever the message bytes
+ *     are and whoever chose them: the handshake's context is the empty one,
+ *     and the empty one is refused by both functions;
+ *   - a signature made under one context never verifies under another. Give
+ *     each use in each protocol its own context and a signature cannot be
+ *     carried from one to the other.
+ *
+ * The context is not secret and is not sent in the signature: the verifier
+ * has to know which one to ask for, and that is the point. It is bytes, not
+ * a C string; a terminating NUL is not needed and not added.
+ *
+ * mldsa_sign_ctx: as mldsa_sign. On any failure it returns nonzero, and
+ * sig_out (all MLDSA_SIGNATURE_MAX_BYTES of it) and *sig_len are zero where
+ * they were given. A NULL ctx, ctx_len == 0 and ctx_len >
+ * MLDSA_CTX_MAX_BYTES are failures.
+ *
+ * mldsa_verify_ctx: as mldsa_verify -- 0 if and only if `sig` is a valid
+ * signature of `msg` under `ctx` by the holder of public_key; every other
+ * return means "reject". The same three context cases are rejected. */
+#define MLDSA_CTX_MAX_BYTES 255u
+
+int mldsa_sign_ctx(uint8_t *sig_out, size_t *sig_len,
+                   const uint8_t *msg, size_t msg_len,
+                   const uint8_t *ctx, size_t ctx_len,
+                   const mldsa_keypair_t *kp);
+
+int mldsa_verify_ctx(const uint8_t *msg, size_t msg_len,
+                     const uint8_t *sig, size_t sig_len,
+                     const uint8_t *ctx, size_t ctx_len,
+                     const uint8_t public_key[MLDSA_PUBLIC_KEY_BYTES]);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -122,6 +122,13 @@ typedef struct {
      * defines a cadence, so this is an operator policy with a default rather
      * than an invented protocol constant. 0 disables the hint entirely. */
     uint32_t rotation_due_age_s;
+    /* V4-380, F899: whose file this was read from, and its mode, as
+     * authd_config_load() found them on the descriptor it read. file_seen is
+     * 0 for a configuration parsed from memory. The loader does not judge
+     * them; authd_cli_config_warnings() says what they mean. */
+    int      file_seen;
+    uid_t    file_uid;
+    uint32_t file_mode;                            /* the permission bits, st_mode & 07777 */
 } authd_config_t;
 
 /* Fills `out` with the documented defaults for the optional keys. */

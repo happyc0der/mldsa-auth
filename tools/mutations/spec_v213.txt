@@ -1,0 +1,31 @@
+SX1|^test_sign_ctx$|v380 SC2: a signature made under a context is not one mldsa_verify (the handshake's check) accepts
+SX2|^test_sign_ctx$|v380 SC3: a signature made by mldsa_sign (the handshake's) is not one mldsa_verify_ctx accepts
+SX3|^test_sign_ctx$|v380 SC6: mldsa_sign_ctx refuses an empty context and leaves no signature
+SX4|^test_sign_ctx$|v380 SC8: mldsa_verify_ctx rejects under an empty context, a handshake signature included
+LW1|^test_authd_localapi$|list words: LIST-DEVICES sends such a device status as one word (F895)
+LW2|^test_authd_localapi$|list words: LIST-USERS sends a status with a line feed, a space, an '=' and an escape in it as one word (F895)
+LW3|^test_authd_localapi$|list words: AUDIT-TAIL sends such an event as one word (F895)
+LW4|^test_authd_localapi$|list words: BACKUP to a name ending -journal, -wal or -shm is refused and writes nothing (F898)
+LW5|^test_authd_localapi$|list words: an empty status is sent as '?', not as a key with no value (F895)
+LW6|^test_authd_localapi$|list words: LIST-USERS sends a status with a line feed, a space, an '=' and an escape in it as one word (F895)
+LW7|^test_authd_localapi$|list words: BACKUP to a name ending -journal, -wal or -shm is refused and writes nothing (F898)
+RI1|^test_authd_cli$|v380 admin: recovery-issue sends RECOVERY-ISSUE with the user in hex and the count as the number parsed (F894)
+RI2|^test_authd_cli$|v380 admin: recovery-issue --count of 0, 17, a word or nothing is usage, with the bound named (F894)
+RI3|^test_authd_cli$|v380 admin: a refused recovery-issue is exit 1 with the daemon's word, and does not speak of codes (F894)
+FP1|^test_authd_cli$|v380 admin: enroll-device with --expect-fp that is not the key's fingerprint fails, shows the key's own, and sends nothing (F897)
+FP2|^test_authd_cli$|v380 admin: with the key's own fingerprint, in capitals, the enrolment is sent (F897)
+FP3|^test_authd_cli$|v380 admin: without --expect-fp the enrol commands print the fingerprint (SHA-256 of the .pub file's last 1952 bytes) and name the option (F897)
+FP4|^test_authd_cli$|v380 admin: --expect-fp that is not 64 hexadecimal digits is usage, for both enrol commands (F897)
+BK1|^test_authd_cli$|v380 admin: backup to a name ending -journal, -wal or -shm is usage, and says why (F898)
+AU1|^test_authd_cli$|v380 admin: --check-config says that an admin_uids without 0 refuses root (F896)
+AU2|^test_authd_cli$|v380 admin: --check-config says that uids in admin_uids which are neither 0 nor the daemon's cannot connect (F896)
+CF1|^test_authd_cli$|v380 admin: --check-config says when the configuration file is writable by its group (F899)
+CF2|^test_authd_cli$|v380 admin: --check-config says when the configuration file is writable by its group (F899)
+CF3|^test_authd_cli$|v380 admin: asked as the service's user, a configuration file that belongs to somebody else is said (F899)
+CF4|^test_authd_cli$|v380 admin: asked as root, the owner of the configuration file is not judged: it is the service's user by the book (F899)
+AU3|^test_authd_cli$|v380 admin: asked as the service's user, a uid in admin_uids that is neither 0 nor its own is named, and its own is not (F896)
+RW1|^test_authd_cli$|v380 admin: rewrap says when the new passphrase ends in a carriage return, and still writes the key (F900)
+PS1|^test_client_prompt$|read: ...and echo was restored before SIGUSR1 was honoured
+PS2|^test_client_prompt$|read: ...and echo was restored before SIGALRM was honoured
+PS3|^test_client_prompt$|read: a SIGUSR1 that was ignored before the prompt does not end it (F906)
+PR1|^test_passphrase$|predictable: the first twelve letters of the Cyrillic alphabet, in order, are a run (F901)

@@ -4481,7 +4481,7 @@ fi
 mkdir -p "$TMP/lk" "$TMP/lkA" "$TMP/lkB" "$TMP/lkC" && chmod 0700 "$TMP/lkA" "$TMP/lkB" "$TMP/lkC" || fail "could not set up the leaked-key leg"
 LK=0
 python3 - "$DAEMON" "$CLIENT" "$ADMIN" "$TMP" > "$TMP/lk.txt" 2>&1 <<'PYEOF' || LK=$?
-import base64, os, signal, socket, subprocess, sys, time
+import base64, hashlib, os, signal, socket, subprocess, sys, time
 daemon, client, admin, tmp = sys.argv[1:5]
 def freeport():
     while True:
@@ -4588,8 +4588,24 @@ try:
     if r == 0:
         print("LEAK: the revoked device still logs in"); sys.exit(9)
     hB, ekB, pubB, pkB = keygen("lkB")
-    rb, ob = adm("enroll-device", "--user", "bob", "--handle", hB, "--pub", pubB, "--label", "replacement")
+    # V4-380 (F897): the fingerprint, before the key is enrolled. What the
+    # owner computes from their own copy of the .pub file (the runbook's
+    # command: SHA-256 of its last 1952 bytes) is what the tool shows, what
+    # --expect-fp is compared with, and what the daemon answers.
+    fpB = hashlib.sha256(open(pubB, "rb").read()[-1952:]).hexdigest()
+    rw, ow = adm("enroll-device", "--user", "bob", "--handle", hB, "--pub", pubB, "--expect-fp", "0" * 64)
+    r, _, e = cli("login", hB, ekB)
+    print("enroll-device with another key's fingerprint: exit", rw); print(ow)
+    if rw != 1 or "fingerprint-mismatch" not in ow or fpB not in ow or r == 0:
+        print("LEAK: enroll-device with --expect-fp of another key did not stop, or the key was enrolled all the same"); sys.exit(4)
+    rb, ob = adm("enroll-device", "--user", "bob", "--handle", hB, "--pub", pubB, "--label", "replacement",
+                 "--expect-fp", fpB.upper())
     print("enroll-device: exit", rb); print(ob)
+    # Only what is about the fingerprint ends here: an enrolment refused for
+    # another reason is the next check's, under its own name (F870).
+    if (rb != 0 and "fingerprint-mismatch" in ob) or (rb == 0 and field(ob, "fp") != fpB):
+        print("LEAK: enroll-device refused the key's own fingerprint, or the daemon's fp= is not SHA-256 of the "
+              ".pub file's last 1952 bytes:", fpB); sys.exit(4)
     r, c3, e = cli("login", hB, ekB)
     x3 = site(f"EXCHANGE code={codehex(c3)} state=") if r == 0 else ""
     if rb != 0 or r != 0 or field(x3, "user") != bob or field(x3, "role") != "user":
@@ -4602,6 +4618,37 @@ try:
     print("enroll-device for an operator: exit", rd); print(od)
     if ro != 0 or rd != 1 or "role-mismatch" not in od:
         print("LEAK: enroll-device enrolled a device for an operator, or did not say role-mismatch"); sys.exit(2)
+
+    # ---- 3. the way back when the lost device was a browser (V4-380, F894) -
+    # A browser has no .pub file to send, so enroll-device is no use to it.
+    # The site's recovery page is, given one code; revoking the device ended
+    # the codes the user had, and until now only a line typed into the
+    # administrative socket made new ones.
+    ra, oa = adm("revoke-device", "--handle", hB, "--reason", "lost again")
+    r0, o0 = adm("recovery-issue", "--user", "bob")
+    r1, o1 = adm("recovery-issue", "--user", "bob", "--count", "1")
+    code = field(o1, "codes") or ""
+    print("recovery-issue without --count: exit", r0, "; with --count 1: exit", r1, "; a code came:", bool(code))
+    if ra != 0 or r0 != 2 or r1 != 0 or len(code) < 8 or "," in code or "shown once" not in o1:
+        print("LEAK: authd_admin recovery-issue did not mint one code for a user\n" + oa + o0); sys.exit(3)
+    u = site(f"RECOVERY-USE user={bob} code={code}")
+    ticket = field(u, "ticket")
+    hE, ekE, pubE, pkE = keygen("lkB")
+    en = site(f"ENROLL user={bob} handle={hE.encode().hex()} pk={pkE} via=recovery ticket={ticket}") if ticket else ""
+    r, c4, e = cli("login", hE, ekE)
+    x4 = site(f"EXCHANGE code={codehex(c4)} state=") if r == 0 else ""
+    print("RECOVERY-USE", u.split()[0:1], "ENROLL via=recovery", en.split()[0:1], "login: exit", r)
+    if not en.startswith("OK") or r != 0 or field(x4, "user") != bob:
+        print("LEAK: a code from authd_admin recovery-issue did not bring the user back on a new key\n" + e); sys.exit(3)
+    # An operator's codes are minted on this socket and on no other.
+    so = site(f"RECOVERY-ISSUE user={b'root1'.hex()} count=1")
+    r5, o5 = adm("recovery-issue", "--user", "root1", "--count", "2")
+    r6, o6 = adm("recovery-issue", "--user", "nobody-of-that-name", "--count", "1")
+    print("an operator's codes: the site is told", so.split()[0:2], "; authd_admin: exit", r5, "; an unknown user: exit", r6)
+    if not so.startswith("ERR code=not-permitted") or r5 != 0 or len((field(o5, "codes") or "").split(",")) != 2:
+        print("LEAK: authd_admin recovery-issue did not mint an operator's codes, or the site could"); sys.exit(3)
+    if r6 != 1 or "refused: invalid" not in o6:
+        print("LEAK: recovery-issue for a user there is not did not exit 1 with the daemon's word\n" + o6); sys.exit(3)
     print("LEAK: resolved"); rc = 0
 except SystemExit:
     raise
@@ -4617,10 +4664,14 @@ case "$LK" in
 0) ;;
 1) cat "$TMP/lk.txt"; fail "a rotation away from a leaked key left what the old key obtained valid, or the client did not say which rotation does what (F868)" ;;
 2) cat "$TMP/lk.txt"; fail "authd_admin enroll-device did not give a user whose device was revoked a way back, or enrolled an operator's (F870)" ;;
+3) cat "$TMP/lk.txt"; fail "authd_admin recovery-issue did not give a user whose lost device was a browser a code that recovers them, or an operator theirs (F894)" ;;
+4) cat "$TMP/lk.txt"; fail "enroll-device did not hold the key to the fingerprint its owner gave, or the fingerprint is not SHA-256 of the .pub file's last 1952 bytes (F897)" ;;
 *) cat "$TMP/lk.txt"; fail "the leaked-key test could not be made (exit $LK): this says nothing about F868" ;;
 esac
 echo "PASS: E2E: rotate --key-leaked ends the old key's token, its unexchanged login code and the user's recovery codes; a plain rotation ends none and says so (F868)"
 echo "PASS: E2E: after disable, revoke and enable, authd_admin enroll-device gives the user a device that logs in; an operator's is refused (F870)"
+echo "PASS: E2E: authd_admin recovery-issue mints a code that recovers a user through the site's recovery commands, and an operator's codes, which the site cannot (F894)"
+echo "PASS: E2E: enroll-device stops at a fingerprint that is not the key's and enrols with the one its owner computes from the .pub file; the daemon's fp= is the same value (F897)"
 
 # V4-371 (F827): the two passphrase scans again, over everything the legs
 # since the first scan wrote.

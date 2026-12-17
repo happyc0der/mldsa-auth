@@ -3267,6 +3267,123 @@ static void test_spec_clauses_v262(void)
     h_stop(&d);
 }
 
+/* V4-380 (F895, F898). A list reply is lines of key=value words whatever the
+ * store holds: a status or an audit event with a line feed, a space, an '='
+ * or an escape in it is sent as one word. And BACKUP does not write onto a
+ * name SQLite reads as part of a database. */
+static int list_shape_ok(const char *resp, const char *item, size_t want_items)
+{
+    /* `OK count=N`, then N lines that start with `item` and are key=value
+     * words, then `END`, and nothing after it; no byte outside printable
+     * ASCII and the line feed anywhere. */
+    for (const char *p = resp; *p != '\0'; p++) {
+        const unsigned char ch = (unsigned char)*p;
+        if (ch != '\n' && (ch < 0x20u || ch > 0x7eu)) { return 0; }
+    }
+    char head[32];
+    snprintf(head, sizeof head, "OK count=%zu\n", want_items);
+    if (strncmp(resp, head, strlen(head)) != 0) { return 0; }
+    const char *l = resp + strlen(head);
+    const size_t in = strlen(item);
+    for (size_t k = 0; k < want_items; k++) {
+        const char *e = strchr(l, '\n');
+        if (e == NULL || (size_t)(e - l) <= in || memcmp(l, item, in) != 0) { return 0; }
+        size_t i = in;
+        const size_t n = (size_t)(e - l);
+        while (i < n) {
+            size_t j = i;
+            int eq = 0;
+            while (j < n && l[j] != ' ') { if (l[j] == '=') { eq++; } j++; }
+            if (eq != 1 || j == i) { return 0; }
+            i = (j < n) ? j + 1u : j;
+        }
+        l = e + 1;
+    }
+    return strcmp(l, "END\n") == 0;
+}
+
+static void test_list_words_v380(void)
+{
+    h_daemon_t d;
+    CHECK(h_start(&d, g_dir, "words380.sqlite3", 1) == 0, "list words: daemon starts");
+    int fd = h_dial_unix(d.site_path), adm = h_dial_unix(d.admin_path);
+    CHECK(fd >= 0 && adm >= 0, "list words: connect to site.sock and admin.sock");
+    static const uint8_t U[] = { 'w','1' }, H[] = { 'w','1','d','d' };
+    mldsa_keypair_t k;
+    CHECK(mldsa_keypair_generate(&k) == 0, "list words: a key");
+    CHECK(store_add_user(d.store, U, sizeof U, STORE_ROLE_USER) == STORE_OK &&
+          store_enroll_device(d.store, H, sizeof H, U, sizeof U, k.public_key, "site", "test", NULL, 0) == STORE_OK,
+          "list words: one user with one device");
+    char uh[2u * sizeof U + 1u], req[256], resp[8192];
+    hx(uh, sizeof uh, U, sizeof U);
+    snprintf(req, sizeof req, "LIST-DEVICES user=%s", uh);
+
+    /* The control: with the store as the daemon wrote it, the three lists
+     * have the shape the check below asks for, and say what is there. */
+    CHECK(h_local_cmd(&d, adm, "LIST-USERS", resp, sizeof resp) == 0 && list_shape_ok(resp, "USER ", 1) &&
+          strstr(resp, " status=active ") != NULL,
+          "list words: control: LIST-USERS is one USER line of key=value words, status=active");
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && list_shape_ok(resp, "DEVICE ", 1) &&
+          strstr(resp, " status=active ") != NULL,
+          "list words: control: LIST-DEVICES is one DEVICE line of key=value words, status=active");
+    CHECK(h_local_cmd(&d, adm, "AUDIT-TAIL n=1", resp, sizeof resp) == 0 && list_shape_ok(resp, "AUDIT ", 1) &&
+          strstr(resp, " event=device-enroll ") != NULL,
+          "list words: control: AUDIT-TAIL is one AUDIT line of key=value words, event=device-enroll");
+
+    /* What a store somebody else wrote can hold: a line feed, a forged END
+     * and OK, a space, an '=', and an escape sequence. 15 bytes. */
+    CHECK(store_exec("words380.sqlite3",
+                     "PRAGMA ignore_check_constraints=ON;"
+                     "UPDATE users SET status = 'a' || char(10) || 'END' || char(10) || 'OK z=1 ' || char(27) || '[';"
+                     "UPDATE devices SET status = 'a' || char(10) || 'END' || char(10) || 'OK z=1 ' || char(27) || '[';"
+                     "UPDATE audit SET event = 'a' || char(10) || 'END' || char(10) || 'OK z=1 ' || char(27) || '[' "
+                     "  WHERE seq = (SELECT max(seq) FROM audit);") == 0 &&
+          store_int("words380.sqlite3", "SELECT count(*) FROM users WHERE instr(status, char(27)) > 0;") == 1 &&
+          store_int("words380.sqlite3", "SELECT count(*) FROM devices WHERE instr(status, char(27)) > 0;") == 1 &&
+          store_int("words380.sqlite3", "SELECT count(*) FROM audit WHERE instr(event, char(27)) > 0;") == 1,
+          "list words: a status of each kind and an audit event are rewritten in the store, as a restored copy could hold them");
+
+    CHECK(h_local_cmd(&d, adm, "LIST-USERS", resp, sizeof resp) == 0 && list_shape_ok(resp, "USER ", 1) &&
+          strstr(resp, " status=a.END.OK.z.1..[ ") != NULL,
+          "list words: LIST-USERS sends a status with a line feed, a space, an '=' and an escape in it as one word (F895)");
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && list_shape_ok(resp, "DEVICE ", 1) &&
+          strstr(resp, " status=a.END.OK.z.1..[ ") != NULL,
+          "list words: LIST-DEVICES sends such a device status as one word (F895)");
+    CHECK(h_local_cmd(&d, adm, "AUDIT-TAIL n=1", resp, sizeof resp) == 0 && list_shape_ok(resp, "AUDIT ", 1) &&
+          strstr(resp, " event=a.END.OK.z.1..[ ") != NULL,
+          "list words: AUDIT-TAIL sends such an event as one word (F895)");
+    CHECK(store_exec("words380.sqlite3", "PRAGMA ignore_check_constraints=ON; UPDATE users SET status = '';") == 0 &&
+          h_local_cmd(&d, adm, "LIST-USERS", resp, sizeof resp) == 0 && list_shape_ok(resp, "USER ", 1) &&
+          strstr(resp, " status=? ") != NULL,
+          "list words: an empty status is sent as '?', not as a key with no value (F895)");
+
+    /* F898: the three names SQLite keeps beside a database. */
+    static const char *const ends[] = { "-journal", "-wal", "-shm" };
+    int refused = 0, absent = 0;
+    char path[512], hexpath[1100], bk[1400];
+    for (size_t i = 0; i < 3u; i++) {
+        snprintf(path, sizeof path, "%s/words380.copy%s", g_dir, ends[i]);
+        (void)unlink(path);
+        hx(hexpath, sizeof hexpath, (const uint8_t *)path, strlen(path));
+        snprintf(bk, sizeof bk, "BACKUP path=%s", hexpath);
+        refused += (h_local_cmd(&d, adm, bk, resp, sizeof resp) == 0 && starts(resp, "ERR code=malformed")) ? 1 : 0;
+        absent += (access(path, F_OK) != 0) ? 1 : 0;
+    }
+    CHECK(refused == 3 && absent == 3,
+          "list words: BACKUP to a name ending -journal, -wal or -shm is refused and writes nothing (F898)");
+    snprintf(path, sizeof path, "%s/words380.copy-journal.bak", g_dir);
+    (void)unlink(path);
+    hx(hexpath, sizeof hexpath, (const uint8_t *)path, strlen(path));
+    snprintf(bk, sizeof bk, "BACKUP path=%s", hexpath);
+    CHECK(h_local_cmd(&d, adm, bk, resp, sizeof resp) == 0 && starts(resp, "OK") && access(path, F_OK) == 0,
+          "list words: control: BACKUP to a name that only CONTAINS -journal is made");
+    (void)unlink(path);
+
+    (void)close(fd); (void)close(adm);
+    mldsa_keypair_free(&k);
+    h_stop(&d);
+}
+
 /* V4-272 (F433): when the Argon2id a recovery spends cannot be computed, the
  * answer is `internal` whoever is named. The memory limit is set past what
  * libsodium accepts, so every computation fails at once, as one that could not
@@ -3513,6 +3630,7 @@ int main(void)
     test_spec_clauses_v262();
     test_recovery_kdf_failure();
     test_spec_clauses_v285();
+    test_list_words_v380();
     test_recovery_params_v299();
 
     { char cmd[512]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

@@ -516,7 +516,14 @@ authd_config_status_t authd_config_load(const char *path, authd_config_t *out, s
         total += (size_t)n;
     }
     (void)close(fd);
-    return authd_config_parse(buf, total, out, err_line);
+    const authd_config_status_t parsed = authd_config_parse(buf, total, out, err_line);
+    if (parsed == AUTHD_CFG_OK) {
+        /* F899: after the parse, which commits *out whole. */
+        out->file_seen = 1;
+        out->file_uid = st.st_uid;
+        out->file_mode = (uint32_t)(st.st_mode & 07777);
+    }
+    return parsed;
 }
 
 const char *authd_config_io_cause(int e)

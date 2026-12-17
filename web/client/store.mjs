@@ -17,8 +17,12 @@
 //                  durability, F353);
 //   promote        moves `pending` into `envelope` and clears `pending` in ONE
 //                  transaction: there is no moment with two current keys, or none;
-//   discardPending clears `pending`, and is called only once the CURRENT key
-//                  has been proven live (flows.mjs), never on a failure.
+//   discardPending clears `pending`, and is called in one case only: a
+//                  rotation whose own ROTATE never left this page (flows.mjs),
+//                  for a key that rotation staged itself. Not when the current
+//                  key logs in: that proves the daemon has not committed the
+//                  pending key, not that it never will (F787, spec erratum
+//                  175; this comment said otherwise until V4-380).
 // Which of those to call after an interrupted rotation is client_key_plan's
 // decision, the same function the CLI uses (flows.mjs).
 //

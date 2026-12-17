@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.135, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377)
+# mldsa-authd — deployment specification (v1.136, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -665,8 +665,10 @@ reachable only by someone who has already presented a valid recovery code.
 Every one, however many (erratum 128): a recovery that cannot revoke them
 all fails whole, and is never answered `OK` with some left active.
 
-**`admin.sock`** — mode 0600, reached by the uids in `admin_uids` (root by
-default; erratum 134 corrected "root only"): everything above plus
+**`admin.sock`** — mode 0600 and the daemon's own, so the kernel admits root
+and the daemon's user and nobody else; of those, the daemon answers the uids
+in `admin_uids` (root by default; erratum 134 corrected "root only", erratum
+191 says who can reach it at all): everything above plus
 `ENROLL-OPERATOR user= handle= pk= [label=] via=site`,
 `DISABLE-USER user= [reason=]`, `ENABLE-USER user=`, `LIST-USERS`,
 `AUDIT-TAIL n=`, `BACKUP path=`.
@@ -678,6 +680,16 @@ socket; `authd_admin disable-user` requires `--reason` (erratum 80). So
 may `REVOKE-DEVICE`'s `reason=` and the `label=` of `ENROLL` and
 `ENROLL-OPERATOR` (erratum 113): a missing one is an empty one, and when
 given it must still be well-formed.
+
+Erratum 190: in a list reply, `status=` (of a `USER` and of a `DEVICE`) and
+`event=` (of an `AUDIT` item) are each one word, by the rule §15 gives
+`detail`: a byte that is not printable ASCII, a space or `=` is sent as `.`,
+and a value with nothing in it as `?`. They are words the daemon wrote and
+are sent unchanged; the rule is for a store that something else wrote.
+`BACKUP path=` is refused `malformed` when the path ends in `-journal`,
+`-wal` or `-shm`, the names SQLite gives the files it keeps beside a
+database; `authd_admin backup` refuses the same names as a usage error and
+says why.
 
 Erratum 118: `AUDIT-TAIL n=` and `RECOVERY-ISSUE count=` are decimal numbers
 in their one spelling, with no leading zero. `EXCHANGE state=` is at most 64
@@ -948,9 +960,13 @@ and `ROTATE` is not sent until that transaction has **committed**; on
 `ROTATE_ACK` a single transaction makes the pending envelope current and clears
 it, so there is never a moment with two current keys or none. After an
 interrupted rotation the next login decides exactly as the CLI does — the same
-function, `client_key_plan` — probing the current key first: only the current
-key authenticating licenses discarding the pending one (and only a rotation
-discards it); the pending key authenticating, and the current one not, means
+function, `client_key_plan` — probing the current key first: the current key
+authenticating proves the daemon has not committed the pending one, not that
+it never will, so the pending key is **kept** on it (erratum 175; this
+paragraph still said, until erratum 194, that it licenses discarding it): a
+login leaves it and a rotation offers that same key again. The pending key
+is discarded in one case only, a rotation whose own `ROTATE` was never sent.
+The pending key authenticating, and the current one not, means
 the daemon committed and the page finishes the swap; neither changes nothing.
 
 A browser has what the CLI's one process does not: **several tabs on one
@@ -1270,12 +1286,26 @@ should be destroyed once the new file is verified.
 ## 13. Command-line interfaces
 
 `authd_admin`: `init`, `keygen-server`, `migrate-key`, `rewrap`,
-`enroll-operator`, `enroll-device`, `disable-user`, `enable-user`, `revoke-device`, `list-users`,
+`enroll-operator`, `enroll-device`, `recovery-issue`, `disable-user`, `enable-user`, `revoke-device`, `list-users`,
 `list-devices`, `audit-tail`, `audit-verify`, `pseudonym`, `backup`,
 `--check-config`. `enroll-device` (erratum 187) sends `ENROLL … via=site` to the
 administrative socket for a device of a user-role account, with the checks
 `enroll-operator` makes of its arguments; like any `via=site` enrollment it
-creates the user if there is none. `revoke-device` (erratum 118) sends `REVOKE-DEVICE` to the
+creates the user if there is none. Both enrol commands print, before anything
+is sent, the fingerprint of the key they read from `--pub` — SHA-256 of the
+1952-byte public key in lower-case hexadecimal, the value the daemon answers
+as `fp=` — and with `--expect-fp HEX` (64 hexadecimal digits, either case)
+send nothing unless the key has that fingerprint (erratum 189): a `.pub` file
+is not signed, and this is the value its owner and the operator compare.
+`recovery-issue --user ID --count N` (erratum 188) sends `RECOVERY-ISSUE` to
+the administrative socket and prints the reply's codes once, on standard
+output; `--count` is required, 1 to 16, and is sent as the number parsed
+(erratum 118). It is the operator's way to let back in a user whose only
+device was a browser, which has no `.pub` file to give `enroll-device`, and
+the only shipped way to issue an operator's codes (§8). `rewrap` says, and
+still writes the key, when the new passphrase ends in a carriage return
+(erratum 192): a server key's passphrase may be any bytes, a person's from a
+file with CR LF line ends has one they did not type. `revoke-device` (erratum 118) sends `REVOKE-DEVICE` to the
 administrative socket, the only one that revokes an operator's device
 (§10.3), and requires `--reason`. `pseudonym` is offline like `audit-verify` and prints the
 `idh=` a daemon with `log_identities = hashed` writes for one identifier (§15).
@@ -1301,6 +1331,11 @@ base64url for pasting into the site's form (milestone A has no browser).
 opens `/dev/tty` — so neither the prompt nor the passphrase touches stdin or
 stdout, where `login` prints the code — reads one line with echo off into
 locked memory, and restores the terminal on every path, a signal included.
+The signals are the ones that end a process by default and that something
+other than a fault raises: `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT` and, since
+erratum 192, `SIGUSR1`, `SIGUSR2`, `SIGALRM` and `SIGPIPE`; one of those last
+four that was ignored when the prompt began stays ignored through it. A fault
+(`SIGSEGV` and its kind) and `SIGKILL` are outside the rule.
 A stop is not the end of the prompt (erratum 84): on `SIGTSTP`, `SIGTTIN` or
 `SIGTTOU` the terminal is restored before the process stops, and when it is
 continued the prompt turns echo off again, discards whatever was typed before
@@ -1525,7 +1560,8 @@ the new session. `examples/site-node/server.mjs` is the reference.
 cannot seal around it: at least 12 characters (code points, not bytes); not a
 listed common password, nor one with digits or symbols wrapped around it, nor
 one with common letter substitutions (p@ssw0rd) (9,913 entries, pinned by
-hash); and an estimate of at least 60 bits, in which repeats, runs, keyboard
+hash); and an estimate of at least 60 bits, in which repeats, runs (of
+consecutive code points in any alphabet, erratum 193), keyboard
 walks and one repeated unit count for almost nothing, and a word from the
 list counts as one choice from it, about 13 bits, not as its letters
 (erratum 69; it was 50 bits, with words counted as letters). An entry of
@@ -1533,7 +1569,10 @@ the list that holds digits of its own (2,802 of them: `blink182`,
 `agent007`) is that entry, both as the core of a passphrase with symbols
 around it and as a word inside one (erratum 115).
 It refuses the obviously weak; it does not certify strength, and the page says
-so. `apps/authd/passphrase.h` is normative for the details.
+so. `apps/authd/passphrase.h` is normative for the details. What it knows of
+weak choices is English and ASCII: the list, the keyboard rows and the
+substitutions are, so a word or a keyboard row in another script is counted
+as that many unrelated characters (erratum 193; finding F901, open).
 
 **Honest limits, which the enrollment page states, not only this document:**
 an XSS on the origin can read wasm memory while the key is unlocked, and **a
@@ -1608,7 +1647,9 @@ buffer, so there is nothing correct to call that would emit one.
 fingerprints), every rotation (`handle` via `id`, `fp_old` and `fp_new` via
 `fp`), every revocation and user status change with whom it was about
 (erratum 134: the actor is the request's own `local-request` line, with its
-uid and pid, and the reason is in the store's audit row, not the journal),
+uid and pid; the reason is in neither the journal nor the audit row but in
+the device's or the user's own row of the store, as §10.3 says — erratum 195
+corrects "in the store's audit row"),
 recovery
 issue and use (success or failure, never the code), login-code issue and
 exchange, logout, and the sweep counts.
@@ -1762,6 +1803,15 @@ symbolic link, a file that is not the service user's alone, an empty or
 oversized passphrase file, or a key file of a size no envelope has is
 refused there, exit 3, in the start's words. `authd_admin --check-config`,
 which an operator runs as themselves, checks only that the two files exist.
+Both forms also **warn**, and still answer valid (erratum 191): when
+`admin_uids` does not list 0, which refuses root at the administrative
+socket; when it lists a uid that can never connect there — run as the
+service user, each uid that is neither 0 nor that user's; run as root,
+which cannot know the service user, more than one uid other than 0; when
+the configuration file can be written by its group or by everyone; and, run
+as the service user, when the file belongs to a user that is neither root nor
+that one. Run as root the file's owner is not judged: it is the service
+user's, as this section has it, and root cannot tell that user from another.
 A store or a socket directly under `/` is accepted: a path whose only slash
 is its first has a directory, the root (erratum 112).
 Both forms also refuse (erratum 114), exit 3, a `store_path` that names
@@ -2050,6 +2100,26 @@ included the floor and left out the rotation cadence).
   refused until it refills. Nothing that runs before `ClientAuth` can tell the
   prober from the neighbours; `rate_per_min` and `rate_burst` are the operator's
   lever, and the daemon-wide bucket bounds the cost either way. Finding **F81**.
+- **A flood from many addresses is bounded, not stopped** (erratum 196).
+  The per-address bucket and the per-address connection cap never bind on a
+  sender that uses each address once — every `/64` of one IPv6 `/48` is
+  another address — so what meets it is the daemon-wide bucket and the
+  connection slots. At the defaults (50 admissions a second, 256 slots, a
+  10 s handshake timeout) connections that upgrade and then say nothing hold
+  every slot from about 26 admissions a second, and honest logins are closed
+  without a reply or answered 429 for as long as it lasts. No signature is
+  spent on it. A larger `max_slots` moves the limit to the daemon-wide bucket
+  and does not remove it; what removes it is in front of the daemon, at the
+  proxy or the network. Finding **F910**, open.
+- **One enrolled device can refuse everyone else's logins** (erratum 196).
+  A login that completes gets back the token it paid (the refund above), so
+  an enrolled device is outside the per-address rate, and each completed
+  handshake stays in the replay ledger until its deadline. A device that
+  logs in as fast as it can fills the ledger (`max_slots` entries, 256 by
+  default, within the 10 s timeout); every other `ClientHello` is then closed
+  with `server-hello-failed … detail=ledger-full` until entries expire. Each
+  login is logged under the device's handle, and revoking the device ends
+  it. Finding **F911**, open.
 - **Only the first of §7.2's two mechanisms for obtaining a client address is
   implemented.** A deployment behind a proxy that cannot speak PROXY v2 has no
   supported configuration today.
@@ -3014,3 +3084,17 @@ From the defensive review of the reference site:
 |---|---|---|---|
 | 186 | 10.2 | A `ROTATE` with `flags` bit 0 also ends the user's unused recovery codes (`used_from='rotated-key'`); `authd_client rotate --key-leaked` sets the bit, and a rotation without it says what it leaves valid | The bit was the stated path for a leaked key and no client could set it; with it set, a generation of recovery codes minted by the key's other holder still recovered the account onto a device of theirs (F868) |
 | 187 | 13 | `authd_admin enroll-device`: `ENROLL … via=site` on the administrative socket | A user whose only device was revoked had lost their recovery codes with it (erratum 65) and no shipped tool could enrol a device for a user-role account (F870) |
+
+### Revision v1.136 (V4-380)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 188 | 13 | `authd_admin recovery-issue --user ID --count N`: `RECOVERY-ISSUE` on the administrative socket, the codes printed once on standard output | The daemon took the command on that socket and no shipped tool sent it. A user whose only device was a browser, once it was revoked, had no codes (erratum 65), could not sign up again (`user-exists`), and had no `.pub` file for erratum 187's `enroll-device`; the runbook's way back named a page that does not exist (F894) |
+| 189 | 13 | `enroll-device` and `enroll-operator` print the fingerprint of the key in `--pub` before they send it, and `--expect-fp HEX` stops the enrolment when it is not that key's | A `.pub` file names its owner and nothing signs it. The operator was told to check out of band that it was the owner's and had no value to compare until the daemon's `fp=`, after the key was enrolled — as an operator's, with `enroll-operator` (F897) |
+| 190 | 8 | `status=` and `event=` in list replies are one word each; `BACKUP path=` is refused for a name ending `-journal`, `-wal` or `-shm` | Both words were sent as the store held them, and a store written by something else could put a line feed there (a second item, an `END`, an `OK` in the reply) or an escape sequence, which `authd_admin` prints to the operator's terminal (F895). A backup written to `<store>-journal` was answered `OK`; the next read-only open of the store failed on it and the next start of the daemon deleted it (F898) |
+| 191 | 8, 16 | The administrative socket is reachable by root and the daemon's user only; `--check-config` warns of an `admin_uids` without 0, of uids in it that cannot connect, and of a configuration file that others can write or, asked as the service user, that belongs to another user | `admin_uids = 1001` was "valid" and left nobody able to use the socket: its mode, not the list, decides who connects (F896). The file that names the store, the key and the three allowlists was never looked at, where the passphrase file's owner and mode are checked and refused (F899) |
+| 192 | 13 | The prompt restores the terminal on `SIGUSR1`, `SIGUSR2`, `SIGALRM` and `SIGPIPE` as well, and leaves one of them ignored if it was; `rewrap` says when the new passphrase ends in a carriage return | "On every path, a signal included" held for seven signals; any other that ends a process left the terminal with echo off (F906). `rewrap`, which is also how a device key's passphrase is changed, took a CRLF file without a word, where `keygen` refuses it (erratum 127); it warns and does not refuse, because a server key's passphrase may be any bytes (F900) |
+| 193 | 14 | A run is a run in any alphabet; what the policy knows of weak choices is otherwise ASCII and English, and the section says so | The run rule read ASCII letters and digits only: the first twelve letters of the Cyrillic alphabet in order were rated 79 bits where `abcdefghijkl` is 19 (F901) |
+| 194 | 10.2 | The browser's pending key is kept when the current key authenticates, as erratum 175 decided | The paragraph on the browser still stated the rule erratum 175 withdrew, "only the current key authenticating licenses discarding the pending one"; an implementation written from it has F787 again (F905) |
+| 195 | 15 | The reason of a revocation or a disable is in the device's or the user's row, not in the audit row | Erratum 134 said "in the store's audit row"; §10.3 says the audit entry carries neither the time nor the reason, and the store agrees with §10.3 (F907) |
+| 196 | 18 | Two limits stated: a flood from many addresses holds every connection slot; one enrolled device can fill the replay ledger | Neither was written down. §18 named only the shared-address case, and the threat model said the ledger was sized to the rate, which at the defaults it is not: 50 a second for 10 s is 500 against 256 (F910, F911; both open) |

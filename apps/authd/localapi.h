@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "evloop.h"
 
@@ -38,6 +39,24 @@
  * truncating, which would be the kind of quiet lie this project avoids.
  * V4-10/V4-11 can add streaming if a deployment ever needs more. */
 #define AUTHD_LIST_MAX 24u
+
+/* V4-380, F898: 1 if `path` ends in one of the three names SQLite gives the
+ * files it keeps beside a database. A backup written to <database>-journal
+ * is read, by the next program that opens <database>, as a transaction cut
+ * short. Here because the daemon (BACKUP) and authd_admin backup both ask,
+ * and the tool can say why where the daemon answers `malformed`. */
+static inline int authd_backup_name_is_sidecar(const char *path)
+{
+    static const char *const ends[] = { "-journal", "-wal", "-shm" };
+    const size_t n = strlen(path);
+    for (size_t i = 0; i < sizeof ends / sizeof ends[0]; i++) {
+        const size_t e = strlen(ends[i]);
+        if (n >= e && memcmp(path + n - e, ends[i], e) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 /* Dispatches one request line on a LOCAL slot. Wired to the event loop as its
  * evloop_on_line_fn; `user` is the authd_app_t. */

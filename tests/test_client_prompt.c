@@ -115,7 +115,9 @@ static int echo_on(int fd)
 
 /* ---------------------------------------------- the prompt, in a child */
 
-typedef struct { int status; size_t len; uint8_t hash[32]; int echo_at_stop; } result_t;
+/* `pid` is the child that wrote it: they all write to one pipe, and
+ * child_result() takes only the report of the child it was asked about. */
+typedef struct { int status; size_t len; uint8_t hash[32]; int echo_at_stop; pid_t pid; } result_t;
 
 /* F203: the job-control shell, played by a handler. A real stop needs a shell
  * above the process (a stop signal sent to an orphaned process group is
@@ -140,7 +142,8 @@ static void play_shell(int sig)
 /* Forks a child that runs `fn` against the slave side and reports the status,
  * the length and the SHA-256 of what it read -- never the bytes. `which` 2 is
  * cli_prompt_read under play_shell; 3 is cli_prompt_read with SIGTSTP ignored,
- * as a shell without job control starts its children. */
+ * as a shell without job control starts its children; 4 is cli_prompt_read
+ * with SIGUSR1 ignored, as a wrapper with a use of its own for it would. */
 static pid_t run_child(int slave, int report_fd, int which)
 {
     const pid_t pid = fork();
@@ -149,6 +152,7 @@ static pid_t run_child(int slave, int report_fd, int which)
     }
     result_t r;
     memset(&r, 0, sizeof r);
+    r.pid = getpid();
     uint8_t *p = NULL;
     size_t n = 0;
     if (which == 2) {
@@ -162,6 +166,9 @@ static pid_t run_child(int slave, int report_fd, int which)
         r.echo_at_stop = (int)g_echo_at_stop;
     } else if (which == 3) {
         (void)signal(SIGTSTP, SIG_IGN);
+        r.status = (int)cli_prompt_read(slave, "Passphrase: ", &p, &n);
+    } else if (which == 4) {
+        (void)signal(SIGUSR1, SIG_IGN);
         r.status = (int)cli_prompt_read(slave, "Passphrase: ", &p, &n);
     } else
     r.status = (int)((which == 0) ? cli_prompt_read(slave, "Passphrase: ", &p, &n)
@@ -181,16 +188,37 @@ static int child_result(int report_rd, pid_t pid, result_t *r, int *wstatus)
     /* V4-327 (F608): with a deadline. A child that never reports -- the
      * prompt waiting for a line that was thrown away, which is what campaign
      * v94's JC6 can do -- left this read blocked until CTest's 300 s, and
-     * the run ended with no FAIL line for the campaign to match. */
-    struct pollfd pfd = { .fd = report_rd, .events = POLLIN, .revents = 0 };
-    if (poll(&pfd, 1, 15000) <= 0) {
-        (void)kill(pid, SIGKILL);
+     * the run ended with no FAIL line for the campaign to match.
+     *
+     * V4-380: and the report is this child's OWN. A child that was meant to
+     * die of a signal and returned instead leaves a report that nobody
+     * reads, and the next check to ask was given it: campaign v94's JC4
+     * makes the Ctrl-C case's child do that. Until V4-380 the next to ask
+     * was the stop case, which failed on it -- JC4's named line, for a
+     * reason that was not JC4's. With a case put between the two, the stale
+     * report went to that one and its good report to the stop case, which
+     * passed, and JC4 was no longer killed by name. A report of another
+     * child is thrown away here; the stop case now fails under JC4 on what
+     * its own child read. */
+    for (;;) {
+        struct pollfd pfd = { .fd = report_rd, .events = POLLIN, .revents = 0 };
+        if (poll(&pfd, 1, 15000) <= 0) {
+            (void)kill(pid, SIGKILL);
+            (void)waitpid(pid, wstatus, 0);
+            memset(r, 0, sizeof *r);
+            return 0;
+        }
+        const ssize_t k = read(report_rd, r, sizeof *r);
+        if (k == (ssize_t)sizeof *r && r->pid != pid) {
+            continue;                      /* an earlier child's: not ours */
+        }
         (void)waitpid(pid, wstatus, 0);
-        return 0;
+        if (k != (ssize_t)sizeof *r) {
+            memset(r, 0, sizeof *r);
+            return 0;
+        }
+        return 1;
     }
-    const ssize_t k = read(report_rd, r, sizeof *r);
-    (void)waitpid(pid, wstatus, 0);
-    return k == (ssize_t)sizeof *r;
 }
 
 static int is_hash_of(const result_t *r, const char *s)
@@ -259,6 +287,51 @@ static void test_read(void)
     CHECK(WIFSIGNALED(ws) && WTERMSIG(ws) == SIGINT,
           "read: SIGINT during the prompt still ends the process with SIGINT");
     CHECK(echo_on(slave), "read: ...and the terminal's echo was restored first");
+    tcflush(slave, TCIOFLUSH);
+
+    /* V4-380 (F906): the same for the other signals that end a process by
+     * default and that anything can send it: a `kill -USR1` meant for another
+     * program, an alarm a wrapper left armed, a pipe that closed. Each used
+     * to end the prompt with the terminal left silent. */
+    static const struct { int sig; const char *died; const char *echo; } more[] = {
+        { SIGUSR1, "read: SIGUSR1 during the prompt still ends the process with SIGUSR1",
+                   "read: ...and echo was restored before SIGUSR1 was honoured" },
+        { SIGUSR2, "read: SIGUSR2 during the prompt still ends the process with SIGUSR2",
+                   "read: ...and echo was restored before SIGUSR2 was honoured" },
+        { SIGALRM, "read: SIGALRM during the prompt still ends the process with SIGALRM",
+                   "read: ...and echo was restored before SIGALRM was honoured" },
+        { SIGPIPE, "read: SIGPIPE during the prompt still ends the process with SIGPIPE",
+                   "read: ...and echo was restored before SIGPIPE was honoured" },
+    };
+    for (size_t i = 0; i < sizeof more / sizeof more[0]; i++) {
+        memset(&t, 0, sizeof t);
+        t.master = master;
+        pid = run_child(slave, pr[1], 0);
+        CHECK(term_wait(&t, "Passphrase: ", 1, 5000), "read: prompt for one more signal");
+        term_type(&t, "half-typ");
+        usleep(100000);
+        CHECK(!echo_on(slave), "read: echo is OFF while the prompt waits (the canary, once per signal)");
+        (void)kill(pid, more[i].sig);
+        ws = 0;
+        (void)waitpid(pid, &ws, 0);
+        CHECK(WIFSIGNALED(ws) && WTERMSIG(ws) == more[i].sig, more[i].died);
+        CHECK(echo_on(slave), more[i].echo);
+        tcflush(slave, TCIOFLUSH);
+    }
+
+    /* ...and one of them that was IGNORED when the prompt began stays ignored:
+     * the prompt goes on, nothing typed is lost, and the line is read. */
+    memset(&t, 0, sizeof t);
+    t.master = master;
+    pid = run_child(slave, pr[1], 4);
+    CHECK(term_wait(&t, "Passphrase: ", 1, 5000), "read: prompt for the ignored-signal case");
+    usleep(100000);
+    (void)kill(pid, SIGUSR1);
+    usleep(100000);
+    term_type(&t, GOOD "\n");
+    CHECK(child_result(pr[0], pid, &r, &ws) && r.status == CLI_PROMPT_OK && is_hash_of(&r, GOOD),
+          "read: a SIGUSR1 that was ignored before the prompt does not end it (F906)");
+    CHECK(echo_on(slave), "read: and echo is back on after the prompt an ignored signal reached");
     tcflush(slave, TCIOFLUSH);
 
     /* F203 (V4-115): Ctrl-Z, then fg. The shell takes the terminal back with

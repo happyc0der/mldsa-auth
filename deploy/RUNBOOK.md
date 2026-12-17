@@ -358,6 +358,18 @@ sudo authd_admin enroll-operator \
      --user you --handle <handle> --pub <handle>.pub --label "laptop"
 ```
 
+The command prints the fingerprint of the key it is about to enrol. A `.pub`
+file that travelled is not signed by anything, so compare that value with the
+one from your own copy on the laptop (`tail -c 1952 <handle>.pub | sha256sum`),
+or pass yours as `--expect-fp` and a different key is not sent (since V4-380;
+§21 has the whole procedure).
+
+**Enrol operators before the site opens sign-up.** An account's role is fixed
+when the account is made, and no command removes an account or changes its
+role: if somebody signs up on the site as `you` first, `enroll-operator
+--user you` answers `role-mismatch` from then on, and you choose another
+name (F909). A site can also refuse the names it keeps for operators.
+
 Back on the laptop, through an SSH tunnel to the loopback listener:
 
 ```bash
@@ -1054,14 +1066,59 @@ enabling, until V4-377; that order cannot be followed.)
 code minted on the lost device would otherwise outlive it. A user with
 another device logs in on it and mints new ones. A user whose only device is
 the one revoked has no code that works and no device, and the site's sign-up
-answers `user-exists`. The way back is for you to enrol their new device:
-they run `authd_client keygen` (or the site's enrolment page) and send you
-the `.pub` file, you check with them, out of band, that it is theirs, and run
-`authd_admin enroll-device --socket /run/mldsa-authd/admin.sock --user USER --handle HANDLE --pub HANDLE.pub`
-(since V4-377). It is for accounts of role `user`; an operator's device is
-`enroll-operator`. It makes the account if there is none of that name, so
-look with `list-devices` first. Wrong recovery codes count toward a one-hour
-lock on recovery for that user, so tell them not to try the old ones.
+answers `user-exists`. The way back is yours to give, and it differs by what
+the user's new device is.
+
+**A browser.** A browser makes its key inside the page and has no `.pub` file
+to send you, so `enroll-device` cannot be used for it. (This section said "or
+the site's enrolment page" until V4-380; no page can do that.) Give the user
+one recovery code instead:
+
+```bash
+sudo authd_admin recovery-issue --socket /run/mldsa-authd/admin.sock --user USER --count 1
+```
+
+The code is printed once, on standard output, and kept nowhere: pass it to the
+user over a channel you trust for it, and not one that keeps a copy you would
+not want kept. They open the site's recovery page, enter their name and the
+code, and the page enrols the browser. Issuing codes ends every code the user
+had before, as minting does. The audit row is `recovery-issue`, detail
+`issued-1`, under the user's name; it reads the same whether the site or you
+asked for the code.
+
+**The command-line client.** They run `authd_client keygen` and send you the
+`.pub` file. A `.pub` file names its owner inside itself and nothing signs
+it, so before you enrol it, check **out of band** that it is the file they
+made: you both compute
+
+```bash
+tail -c 1952 HANDLE.pub | sha256sum
+```
+
+and compare the 64 digits by voice or in person. Then
+
+```bash
+sudo authd_admin enroll-device --socket /run/mldsa-authd/admin.sock \
+    --user USER --handle HANDLE --pub HANDLE.pub --expect-fp THE-64-DIGITS
+```
+
+`enroll-device` prints the fingerprint of the key it is about to send, and
+with `--expect-fp` it sends nothing unless the file's key has that
+fingerprint (since V4-380; without the option the comparison is by eye). The
+daemon's `device-enrolled` audit line carries the same value as `fp=`.
+`enroll-device` is for accounts of role `user` (since V4-377); an operator's
+device is `enroll-operator`. It makes the account if there is none of that
+name, so look with `list-devices` first.
+
+Wrong recovery codes count toward a one-hour lock on recovery for that user,
+so tell them not to try the old ones.
+
+**Whose commands these are.** The administrative socket is created mode 0600
+and owned by the daemon's user, so the only accounts that can connect to it
+are root and that user, whatever `admin_uids` says; `admin_uids` then decides
+which of those the daemon answers. `sudo authd_admin …` (root) needs `0` in
+the list. A uid in the list that is neither root nor the daemon's own cannot
+use the socket at all, and `--check-config` says so (since V4-380).
 
 `list-users`, `list-devices` and `audit-tail` answer at most 24 entries. Past
 that, `list-users` and `list-devices` are refused `too-many` and `audit-tail`

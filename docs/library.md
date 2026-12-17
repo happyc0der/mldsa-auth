@@ -212,7 +212,18 @@ Three rules that the API cannot enforce for you:
   in your name without ever holding your key (audit finding F892, with a
   program that does it). `mldsa_sign` is exported because the handshake
   needs it; do not point it at an identity key. If your program needs
-  signatures for something else, generate a second key for that.
+  signatures for something else, use `mldsa_sign_ctx` and
+  `mldsa_verify_ctx` (since V4-380). They sign under a *context string* you
+  choose, 1 to 255 bytes that name the purpose
+  (`"example.org/door-unlock/v1"`), which is ML-DSA's own domain separation
+  (FIPS 204): a signature made under any context is not one the handshake
+  accepts, whatever bytes it signs, and one made by the handshake does not
+  verify under any context. Both functions refuse an empty context, because
+  the empty context is the handshake's. Give each purpose its own string and
+  never let a peer choose it. A second key for the second purpose is still
+  the cleaner design -- revoking one use then leaves the other standing --
+  but with these two functions a shared key is no longer a signing oracle
+  for the handshake.
 - **An initiator's ESTABLISHED is not confirmation.** The initiator has
   verified the responder's signature, so it knows who it is talking to; it
   does not yet know that the responder accepted it. Do nothing irreversible

@@ -32,8 +32,8 @@ cmake -S . -B build && cmake --build build -j8
 tools/check_build_current.sh build && ctest --test-dir build
 ```
 
-`OK: build is current`, then `100% tests passed out of 64` (67 with
-`-DMLDSA_WASM_DIR` pointing at a wasm tree, 69 with a Chromium-family browser
+`OK: build is current`, then `100% tests passed out of 65` (68 with
+`-DMLDSA_WASM_DIR` pointing at a wasm tree, 70 with a Chromium-family browser
 found as well; V4-38's run printed two fewer of each, before V4-39 added
 `backend_symbols` and V4-41 `doc_test_counts`, and one fewer before each of V4-229's
 `dependency_gates`, V4-230's `gate_claims` and V4-293's `web_pages`); `ubsan_aborts` and
@@ -47,8 +47,8 @@ tools/check_build_current.sh build-ubsan && tools/check_sanitizer_link.sh build-
 ```
 
 Each prints `OK: … is current`, `OK: asan|ubsan instrumentation present in all
-… executable(s)` -- 45 in the ASan tree, 46 in the UBSan tree, which also
-builds `ubsan_canary` -- and `100% tests passed out of 64`, or 69 when
+… executable(s)` -- 46 in the ASan tree, 47 in the UBSan tree, which also
+builds `ubsan_canary` -- and `100% tests passed out of 65`, or 70 when
 configured as this packet's trees were, with `-DMLDSA_WASM_DIR` and a browser
 found (the browser section below). Since V4-14c the UBSan build aborts on
 undefined behaviour (audit F94); before it, a UB report printed and the test
@@ -68,7 +68,7 @@ A gcc 16 Release tree (the configuration no CI job uses):
 
 ```bash
 cmake -S . -B build-gcc16 -DCMAKE_C_COMPILER=gcc-16 -DCMAKE_BUILD_TYPE=Release && cmake --build build-gcc16 -j8
-ctest --test-dir build-gcc16                                           # 100% tests passed out of 64
+ctest --test-dir build-gcc16                                           # 100% tests passed out of 65
 ```
 
 ## The browser client
@@ -103,7 +103,7 @@ clang ships no libFuzzer runtime, hence Homebrew LLVM.
 
 ## Mutation campaigns
 
-971 committed mutations in 182 campaigns, each a defect the tests must catch
+1002 committed mutations in 183 campaigns, each a defect the tests must catch
 **by name**. One campaign, on an ASan tree -- v72's two mutations take about
 twenty minutes; a larger one, such as v56's twenty, takes hours:
 
@@ -122,7 +122,7 @@ off Linux they read `SURVIVED(EXPECTED off Linux)` instead. Before editing sourc
 check that every campaign still applies:
 
 ```bash
-python3 tools/audit/check_mutation_anchors.py .                       # ALL ANCHORS OK (1025 anchors checked; 971 mutations across 182 campaigns)
+python3 tools/audit/check_mutation_anchors.py .                       # ALL ANCHORS OK (1057 anchors checked; 1002 mutations across 183 campaigns)
 ```
 
 ## The formal model

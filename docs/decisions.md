@@ -24813,3 +24813,160 @@ Counts: 971 mutations, 182 campaigns, 1025 anchors; 893 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636, F644, F872 and F892 open); spec v1.135, 187 errata; 69
 tests.
+
+## V4-380: what five more reviews found (F894 to F914)
+
+**Five of the six reviews**: the clients, key files and browser client;
+the local API and the store; the network path; what the library review
+left for a second step; and what the build review left in the workflows.
+(The sixth, of the tests, is F882.) Twenty-one findings. Each was checked
+against the code before it was written down; the figures in F910, F911
+and F913 are the network review's own measurements, and are said to be.
+Ten are fixed here and two are recorded; five are open for the owner;
+four are open because their remedy is in a file this step did not touch,
+for reasons given below.
+
+**Fixed.**
+
+- **F894 (Medium): a user whose only device was a browser had no way
+  back.** V4-377's `enroll-device` wants a `.pub` file and a browser has
+  none; the runbook's parenthesis named a page that does not exist. The
+  daemon has always taken `RECOVERY-ISSUE` from an operator. `authd_admin
+  recovery-issue` sends it, and the runbook gives the browser's route and
+  the command line's separately.
+- **F892, the open Medium of V4-379: a function for a program's own
+  signatures.** `mldsa_sign_ctx` and `mldsa_verify_ctx` sign and verify
+  under ML-DSA's context string, which the handshake leaves empty. A
+  signature made under a context is not one the handshake accepts, and
+  the other way about; an empty context is refused, being the
+  handshake's. The review's attack is in `test_sign_ctx` twice: against a
+  challenge service built on `mldsa_sign` the stranger finishes the
+  handshake, against one built on `mldsa_sign_ctx` it is refused at the
+  signature. One vector comes from another ML-DSA-65 implementation. An
+  addition to the API; the owner's to decline. F892 stays open for the
+  one remedy that is the owner's: a context in the handshake's own
+  signature, which changes the wire.
+- **F895 (Low): three words in list replies were sent as the store held
+  them**; a store somebody else wrote could add lines to a reply or send
+  an escape sequence to the operator's terminal. One word each, by the
+  rule `detail` already had.
+- **F896 (Low), F899 (Info): `--check-config` warns** of an `admin_uids`
+  that refuses root or lists a uid that cannot connect, and of a
+  configuration file others can write or own. Warnings, because a
+  deployment that has it so still serves logins.
+- **F897 (Low): the enrol commands print the key's fingerprint before
+  they send it**, and `--expect-fp` stops a different key.
+- **F898 (Info): a backup onto `<store>-journal` was answered `OK`.**
+- **F900 (Low), in part: `rewrap` says when the new passphrase ends in a
+  carriage return.**
+- **F901 (Low), in part: a run is a run in any alphabet.**
+- **F906 (Info): the prompt restores the terminal on four more signals.**
+- **F905, F907 (Info): two sentences of the specification that were
+  wrong**, one of which an implementer could have followed back into
+  F787.
+- **F912 (Info): F644's stated rate**, corrected in its row.
+
+**Open, the owner's.**
+
+- **F910 (Medium): a sender with many addresses holds every connection
+  slot.** **F911 (Medium): one enrolled device, refunded every login,
+  fills the replay ledger.** Both are availability only, both are now in
+  spec 18 and the threat model, and both have remedies that change who is
+  refused under load or add a limit and a configuration value. Those are
+  design decisions. Nothing in the limiter was changed.
+- **F901's other half**: what a character outside ASCII is worth. The
+  policy's strictness has been the owner's since F150.
+- **F908 (Info)**: what the audit chain holds about a revocation.
+- **F904 (Info)**: Unicode normalisation of passphrases.
+
+**Open, and why not here.** F897's remainder (`keygen` printing the
+fingerprint), F900's (a device-side passphrase change) and F903 (a control
+byte in a new passphrase file) are all in `apps/authd/client_cli.c`. A
+step owes a rerun of every committed mutant of every file it changes, and
+`client_cli.c` has ninety-one, sixty-four of them through the end-to-end
+test, on top of the two hundred and twenty this step ran. The
+passphrase change is also a design: in place or to a second file, what
+it does beside a rotation that was interrupted, what becomes of the file
+under the old passphrase. They are one step, with the owner's answer to
+that. F902 (a browser identity that predates the policy cannot rotate) is
+in the browser client, whose tests need a WebAssembly build that the
+container this step was made in cannot make; it is not changed blind.
+F913 (log lines a peer can cause) goes with F910. F909 (a signed-up name
+can never be an operator's) is recorded and in the runbook.
+
+**Recorded, not changed: F914**, what the build review left in the
+workflows: installs and downloads with one try, `-j` with no number,
+three jobs that restore dependencies they do not build with, and a
+campaign matrix at 183 of GitHub's 256. None is a defect in what ships.
+A workflow line is shown to work only on a runner, and one of the
+remedies that looks obvious (`nproc`) does not exist on macOS.
+
+Checks. Campaign v213 in an ASan tree built as the nightly builds it: 31
+of 31 killed, each by its named line, the clean suite passing before and
+after. The step changes files that 189 mutants of earlier campaigns
+mutate; all 189 were rerun in the same kind of tree. 188 are killed by
+their named lines (nine in runs that also ended in an abort, which the
+runner notes beside the kill). The other is v157's EA1, whose check does
+not run as root, and the container this was made in runs as root: with
+EA1 applied by hand the test passes as root and ends on its named FAIL
+line as `nobody`, which is how GitHub's runners run it. The suite in a
+Linux container, as root: 65 of 65 in Debug, Release with gcc, ASan and
+UBSan, and 100 of 100 in the fuzz tree, each tree shown current after
+its suite, with 46 and 47 executables carrying their sanitizer;
+`authd_e2e`, `test_authd_cli`, `test_client_prompt` and
+`test_authd_evloop` also as `nobody`.
+
+**The campaigns, and one reading of the runbook, found five defects in
+this step's own work before it was committed.**
+
+1. The new test's stand-in daemon waited in `accept()` with no bound, so
+   a tool that sent nothing (v213's FP2) left the test waiting for ever:
+   F882(c)'s pattern, made again. It waits thirty seconds now.
+2. The fingerprint check added to the end-to-end test's leak leg failed
+   for an enrolment refused for any reason, ahead of F870's own check,
+   and v211's SL5 was no longer killed by its name. It now fails for the
+   fingerprint only.
+3. F899's owner warning fired for root on the deployment the runbook
+   describes, where the file is the service user's and `sudo authd_admin
+   --check-config` is the command it gives. Found by reading the
+   runbook; no test had the case. Root is no longer told, the function
+   takes the asker (`authd_cli_config_warnings_as`) so that a test can
+   ask as either, and v213 gained CF3, CF4 and AU3.
+4. v213's first whole run killed 28 of 31 by name. FP4 ended the test
+   inside a captured call under ASan, its report in the capture file and
+   no FAIL line: the tool had read 64 bytes of a three-byte argument. The
+   test's short value is now in a buffer as long as a fingerprint, with a
+   value one digit too long beside it. AU1 and PS3 did not compile under
+   `-Werror` and were rewritten so that they do.
+5. v94's JC4 was no longer killed by name. The prompt test's children
+   report through one pipe, and a child that returns where it was meant
+   to die of a signal leaves a report for whichever check asks next.
+   Until this step that was the stop case, JC4's named check, which
+   failed on it for a reason that was not JC4's; the case this step put
+   between them took the stale report and handed its own good one on.
+   A report now names the child that wrote it and another child's is
+   thrown away. JC4 is killed by its named line on what its own child
+   read: five runs of five by hand, then in the campaign.
+
+After (1), (2) and (3) v213 and the 70 owed mutants killed through
+`test_authd_cli` and `authd_e2e` were run again whole. After (4) and (5),
+which changed two tests and two mutants and no source, v213 was run again
+whole and so were the nine owed mutants killed through
+`test_client_prompt`. (4) changed one check of `test_authd_cli`, the one
+FP4 is killed by; the 52 owed mutants killed through that test's other
+checks were not run a third time. The other 110, killed through tests
+that none of the five changes touched, were run once.
+
+**Not run here**: macOS, the WebAssembly and browser jobs (so
+`passphrase.c`'s changed run rule has not run in the browser's module),
+ProVerif, and the workflows on GitHub's runners. The nightly's matrix
+gains a campaign; it parses as YAML and has not run where it will run.
+
+Spec v1.136: errata 188 to 196. REPRODUCE cites V4-377's runs: CI
+47035644600 (16/16) and nightly 50023853863 (196/196) on 8a94631.
+**V4-378, V4-379 and this step have not run on GitHub's runners.**
+
+Counts: 1002 mutations, 183 campaigns, 1057 anchors; 914 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636, F644, F872, F892, F900, F901, F902, F903, F904, F908,
+F910, F911 and F913 open); spec v1.136, 196 errata; 70 tests.

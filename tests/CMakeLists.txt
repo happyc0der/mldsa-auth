@@ -95,6 +95,18 @@ target_compile_definitions(test_no_init PRIVATE ${MLDSA_HARDENING_DEFS})
 target_link_options(test_no_init PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
 add_test(NAME test_no_init COMMAND test_no_init)
 
+# V4-380 (F892): a program's own signatures under an identity key, made with
+# a context string so that none of them is one the handshake accepts. The
+# golden file is ONE signature another ML-DSA-65 implementation made; it is
+# what shows the context is FIPS 204's.
+add_executable(test_sign_ctx test_sign_ctx.c)
+target_link_libraries(test_sign_ctx PRIVATE mldsa_core)
+target_compile_options(test_sign_ctx PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
+target_compile_definitions(test_sign_ctx PRIVATE ${MLDSA_HARDENING_DEFS})
+target_link_options(test_sign_ctx PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
+add_test(NAME test_sign_ctx
+         COMMAND test_sign_ctx ${CMAKE_CURRENT_SOURCE_DIR}/golden/mldsa65_ctx_vector.txt)
+
 # V4-379: the library from C++ (tests/consumer_cxx.sh). The project is C and
 # enables no C++ in CMake; this looks for the C++ driver that belongs to the
 # C compiler -- clang++ beside clang, g++ beside gcc, c++ beside cc, version

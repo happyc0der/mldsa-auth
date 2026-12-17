@@ -2230,6 +2230,399 @@ static void test_keygen_crlf(void)
           "crlf: the same words with a plain newline make a key (the control)");
 }
 
+/* ------------------------------------------- V4-380 (F894, F896 to F900) */
+
+/* A fake daemon that keeps what it was sent: accept once, read one line,
+ * write it to `keep`, answer `reply`, close. The request may be an ENROLL
+ * with a public key in it, some four thousand bytes. */
+static pid_t lc_daemon_keep(int lfd, const char *reply, const char *keep)
+{
+    const pid_t pid = fork();
+    if (pid == 0) {
+        /* It waits for a connection for so long and no longer. A tool that
+         * (wrongly) sends nothing would otherwise leave this process in
+         * accept() and its parent in waitpid() until CTest's limit, with no
+         * FAIL line: campaign v213's FP2 did exactly that when it was first
+         * run. Nothing is kept, and the check that reads `keep` fails. */
+        struct pollfd pl = { .fd = lfd, .events = POLLIN, .revents = 0 };
+        if (poll(&pl, 1, 30000) <= 0) {
+            child_exit(3);
+        }
+        const int c = accept(lfd, NULL, NULL);
+        static char req[16384];
+        size_t n = 0;
+        while (n < sizeof req) {
+            const ssize_t got = read(c, req + n, sizeof req - n);
+            if (got <= 0) { break; }
+            n += (size_t)got;
+            if (memchr(req, '\n', n) != NULL) { break; }
+        }
+        const int k = open(keep, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (k >= 0) { (void)!write(k, req, n); (void)close(k); }
+        (void)!write(c, reply, strlen(reply));
+        (void)close(c);
+        child_exit(0);
+    }
+    return pid;
+}
+
+static size_t slurp(const char *path, char *buf, size_t cap)
+{
+    buf[0] = '\0';
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) { return 0u; }
+    const size_t n = fread(buf, 1u, cap - 1u, f);
+    buf[n] = '\0';
+    (void)fclose(f);
+    return n;
+}
+
+/* What authd_cli_config_warnings_as() says of `cfg` to a caller whose uid is
+ * `me`: how many warnings, and their text. */
+static int warnings_as(const authd_config_t *cfg, uid_t me, char *buf, size_t cap)
+{
+    char tmp[256];
+    (void)snprintf(tmp, sizeof tmp, "%s/warned.txt", g_dir);
+    (void)fflush(stderr);
+    const int saved = dup(2);
+    FILE *f = freopen(tmp, "w", stderr);
+    const int n = (f != NULL) ? authd_cli_config_warnings_as(cfg, "t", me) : -1;
+    (void)fflush(stderr);
+    if (saved >= 0) {
+        (void)dup2(saved, 2);
+        (void)close(saved);
+        clearerr(stderr);
+    }
+    buf[0] = '\0';
+    FILE *r = fopen(tmp, "r");
+    if (r != NULL) {
+        const size_t got = fread(buf, 1u, cap - 1u, r);
+        buf[got] = '\0';
+        (void)fclose(r);
+    }
+    (void)unlink(tmp);
+    return n;
+}
+
+static void test_v380_admin(void)
+{
+    static char err[4096], out[4096], kept[16384];
+    char nosock[sizeof g_dir + 32u], sp[sizeof g_dir + 32u], keep[sizeof g_dir + 32u];
+    (void)snprintf(nosock, sizeof nosock, "%s/no-such.sock", g_dir);
+    (void)snprintf(sp, sizeof sp, "%s/v380.sock", g_dir);
+    (void)snprintf(keep, sizeof keep, "%s/v380.kept", g_dir);
+
+    /* ---- F894: recovery-issue --------------------------------------- */
+    {
+        static const char *const bad[] = { "0", "17", "x", "" };
+        int all = 1;
+        for (size_t i = 0; i < 4u; i++) {
+            const int rc = run_admin_capture((char *[]){ "authd_admin", "recovery-issue", "--socket", nosock,
+                                                         "--user", "bob", "--count", (char *)bad[i], NULL },
+                                             err, sizeof err);
+            if (rc != 2 || strstr(err, "recovery-issue: --count must be 1..16") == NULL) {
+                printf("  recovery-issue --count '%s': rc %d, stderr: %s\n", bad[i], rc, err);
+                all = 0;
+            }
+        }
+        CHECK(all, "v380 admin: recovery-issue --count of 0, 17, a word or nothing is usage, with the bound named (F894)");
+        int rc = run_admin_capture((char *[]){ "authd_admin", "recovery-issue", "--socket", nosock, "--user", "bob", NULL },
+                                   err, sizeof err);
+        CHECK(rc == 2 && strstr(err, "usage: authd_admin recovery-issue --socket PATH --user ID --count 1..16") != NULL,
+              "v380 admin: recovery-issue without --count is usage: there is no default number of codes (F894)");
+
+        /* What is sent, and what is said. */
+        (void)unlink(keep);
+        int lfd = lc_listen(sp);
+        pid_t kid = (lfd >= 0) ? lc_daemon_keep(lfd, "OK codes=AAAABBBBCCCCDDDD,EEEEFFFFGGGGHHHH,JJJJKKKKMMMMNNNN\n", keep) : -1;
+        rc = (kid > 0) ? run_admin_capture((char *[]){ "authd_admin", "recovery-issue", "--socket", sp, "--user", "bob",
+                                                       "--count", "03", NULL }, err, sizeof err) : -2;
+        if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+        if (lfd >= 0) { (void)close(lfd); }
+        (void)slurp(keep, kept, sizeof kept);
+        CHECK(rc == 0 && strcmp(kept, "RECOVERY-ISSUE user=626f62 count=3\n") == 0,
+              "v380 admin: recovery-issue sends RECOVERY-ISSUE with the user in hex and the count as the number parsed (F894)");
+        CHECK(rc == 0 && strstr(err, "shown once") != NULL && strstr(err, "no longer work") != NULL &&
+              strstr(err, "AAAABBBBCCCCDDDD") == NULL,
+              "v380 admin: recovery-issue says the codes are shown once and replace the old ones, and prints none on standard error (F894)");
+
+        (void)unlink(keep);
+        lfd = lc_listen(sp);
+        kid = (lfd >= 0) ? lc_daemon_keep(lfd, "OK codes=AAAABBBBCCCCDDDD\n", keep) : -1;
+        rc = (kid > 0) ? run_admin_capture_stdout((char *[]){ "authd_admin", "recovery-issue", "--socket", sp, "--user", "bob",
+                                                              "--count", "1", NULL }, out, sizeof out) : -2;
+        if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+        if (lfd >= 0) { (void)close(lfd); }
+        CHECK(rc == 0 && strcmp(out, "OK codes=AAAABBBBCCCCDDDD\n") == 0,
+              "v380 admin: recovery-issue prints the daemon's reply, the codes, on standard output (F894)");
+
+        (void)unlink(keep);
+        lfd = lc_listen(sp);
+        kid = (lfd >= 0) ? lc_daemon_keep(lfd, "ERR code=user-disabled\n", keep) : -1;
+        rc = (kid > 0) ? run_admin_capture((char *[]){ "authd_admin", "recovery-issue", "--socket", sp, "--user", "bob",
+                                                       "--count", "1", NULL }, err, sizeof err) : -2;
+        if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+        if (lfd >= 0) { (void)close(lfd); }
+        CHECK(rc == 1 && strstr(err, "refused: user-disabled") != NULL && strstr(err, "shown once") == NULL,
+              "v380 admin: a refused recovery-issue is exit 1 with the daemon's word, and does not speak of codes (F894)");
+    }
+
+    /* ---- F898: backup onto a name SQLite reads as part of a database -- */
+    {
+        static const char *const ends[] = { "-journal", "-wal", "-shm" };
+        int all = 1;
+        for (size_t i = 0; i < 3u; i++) {
+            char path[128];
+            (void)snprintf(path, sizeof path, "/var/backups/store.sqlite3%s", ends[i]);
+            const int rc = run_admin_capture((char *[]){ "authd_admin", "backup", "--socket", nosock, "--path", path, NULL },
+                                             err, sizeof err);
+            if (rc != 2 || strstr(err, "--path must not end in -journal, -wal or -shm") == NULL) {
+                printf("  backup %s: rc %d, stderr: %s\n", path, rc, err);
+                all = 0;
+            }
+        }
+        CHECK(all, "v380 admin: backup to a name ending -journal, -wal or -shm is usage, and says why (F898)");
+        const int rc = run_admin_capture((char *[]){ "authd_admin", "backup", "--socket", nosock, "--path",
+                                                     "/var/backups/store.sqlite3-journal.bak", NULL }, err, sizeof err);
+        CHECK(rc == 1 && strstr(err, "must not end in") == NULL && strstr(err, "cannot-connect") != NULL,
+              "v380 admin: control: a name that only contains -journal goes on to the socket");
+    }
+
+    /* ---- F897: the fingerprint, before the key is enrolled ----------- */
+    {
+        char dir[256], pass[256], handle[64] = { 0 }, pub[512];
+        (void)snprintf(dir, sizeof dir, "%s/fp380", g_dir);
+        (void)snprintf(pass, sizeof pass, "%s/fp380pass", g_dir);
+        CHECK(write_file(pass, "device passphrase\n", 0600) == 0 &&
+              RUN_CLIENT("keygen", "--dir", dir, "--passphrase-file", pass) == 0,
+              "v380 admin: a device key to enrol");
+        DIR *d = opendir(dir);
+        if (d != NULL) {
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL) {
+                const size_t n = strlen(e->d_name);
+                if (n > 4u && strcmp(e->d_name + n - 4u, ".pub") == 0) {
+                    (void)snprintf(handle, sizeof handle, "%.*s", (int)(n - 4u), e->d_name);
+                }
+            }
+            (void)closedir(d);
+        }
+        (void)snprintf(pub, sizeof pub, "%s/%s.pub", dir, handle);
+        /* The fingerprint as the runbook has the key's owner compute it:
+         * SHA-256 of the last 1952 bytes of the .pub file. */
+        static uint8_t img[4096];
+        size_t img_len = 0;
+        { FILE *f = fopen(pub, "rb"); if (f != NULL) { img_len = fread(img, 1u, sizeof img, f); (void)fclose(f); } }
+        uint8_t fp[crypto_hash_sha256_BYTES];
+        char fp_hex[2u * sizeof fp + 1u], fp_upper[2u * sizeof fp + 1u], fp_wrong[2u * sizeof fp + 1u];
+        memset(fp, 0, sizeof fp);
+        if (img_len >= MLDSA_PUBLIC_KEY_BYTES) {
+            (void)crypto_hash_sha256(fp, img + img_len - MLDSA_PUBLIC_KEY_BYTES, MLDSA_PUBLIC_KEY_BYTES);
+        }
+        (void)sodium_bin2hex(fp_hex, sizeof fp_hex, fp, sizeof fp);
+        for (size_t i = 0; i < sizeof fp_hex; i++) {
+            fp_upper[i] = (fp_hex[i] >= 'a' && fp_hex[i] <= 'f') ? (char)(fp_hex[i] - 'a' + 'A') : fp_hex[i];
+        }
+        memcpy(fp_wrong, fp_hex, sizeof fp_hex);
+        fp_wrong[63] = (fp_wrong[63] == '0') ? '1' : '0';
+        CHECK(strlen(handle) == 34u && img_len > MLDSA_PUBLIC_KEY_BYTES, "v380 admin: its .pub file is read");
+
+        /* The short one is three digits in a buffer as long as a whole
+         * fingerprint. A tool that took it would compare 64 bytes of its
+         * argument, and of a three-byte argument that is a read past its
+         * end: under ASan this process would end inside the call, its
+         * report in the capture file and no FAIL line here (campaign v213's
+         * FP4 did exactly that when it first ran). */
+        char shortHex[65];
+        memset(shortHex, 0, sizeof shortHex);
+        memcpy(shortHex, "abc", 3u);
+        int rc = run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", nosock, "--user", "bob",
+                                               "--handle", handle, "--pub", pub, "--expect-fp", shortHex, NULL },
+                                   err, sizeof err);
+        const int short_refused = (rc == 2 && strstr(err, "--expect-fp is a fingerprint: 64 hexadecimal digits") != NULL);
+        char longHex[66];
+        memset(longHex, 'a', 65u); longHex[65] = '\0';
+        rc = run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", nosock, "--user", "bob",
+                                           "--handle", handle, "--pub", pub, "--expect-fp", longHex, NULL },
+                               err, sizeof err);
+        const int long_refused = (rc == 2 && strstr(err, "--expect-fp is a fingerprint: 64 hexadecimal digits") != NULL);
+        char notHex[65];
+        memset(notHex, 'g', 64u); notHex[64] = '\0';
+        rc = run_admin_capture((char *[]){ "authd_admin", "enroll-operator", "--socket", nosock, "--user", "bob",
+                                           "--handle", handle, "--pub", pub, "--expect-fp", notHex, NULL },
+                               err, sizeof err);
+        CHECK(short_refused && long_refused && rc == 2
+              && strstr(err, "--expect-fp is a fingerprint: 64 hexadecimal digits") != NULL,
+              "v380 admin: --expect-fp that is not 64 hexadecimal digits is usage, for both enrol commands (F897)");
+
+        /* A fingerprint that is not this key's: nothing is sent. The fake
+         * daemon would keep a request if one came; it is not waited for. */
+        (void)unlink(keep);
+        int lfd = lc_listen(sp);
+        rc = (lfd >= 0) ? run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", sp, "--user", "bob",
+                                                        "--handle", handle, "--pub", pub, "--expect-fp", fp_wrong, NULL },
+                                            err, sizeof err) : -2;
+        if (lfd >= 0) { (void)close(lfd); }
+        (void)unlink(sp);
+        CHECK(rc == 1 && strstr(err, "fingerprint-mismatch") != NULL && strstr(err, "Nothing was sent") != NULL &&
+              strstr(err, fp_hex) != NULL && strstr(err, "timeout") == NULL,
+              "v380 admin: enroll-device with --expect-fp that is not the key's fingerprint fails, shows the key's own, and sends nothing (F897)");
+
+        /* The right one, in capitals: sent. And the fingerprint is on
+         * standard error before the daemon has said anything. */
+        (void)unlink(keep);
+        lfd = lc_listen(sp);
+        pid_t kid = (lfd >= 0) ? lc_daemon_keep(lfd, "OK fp=00\n", keep) : -1;
+        rc = (kid > 0) ? run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", sp, "--user", "bob",
+                                                       "--handle", handle, "--pub", pub, "--expect-fp", fp_upper, NULL },
+                                           err, sizeof err) : -2;
+        if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+        if (lfd >= 0) { (void)close(lfd); }
+        (void)slurp(keep, kept, sizeof kept);
+        CHECK(rc == 0 && strncmp(kept, "ENROLL user=626f62 handle=", 26u) == 0 && strstr(kept, " via=site\n") != NULL &&
+              strstr(err, "fingerprint-mismatch") == NULL,
+              "v380 admin: with the key's own fingerprint, in capitals, the enrolment is sent (F897)");
+
+        (void)unlink(keep);
+        lfd = lc_listen(sp);
+        kid = (lfd >= 0) ? lc_daemon_keep(lfd, "OK fp=00\n", keep) : -1;
+        rc = (kid > 0) ? run_admin_capture((char *[]){ "authd_admin", "enroll-operator", "--socket", sp, "--user", "root1",
+                                                       "--handle", handle, "--pub", pub, NULL }, err, sizeof err) : -2;
+        if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+        if (lfd >= 0) { (void)close(lfd); }
+        char want[160];
+        (void)snprintf(want, sizeof want, "has the fingerprint\n  %s\n", fp_hex);
+        CHECK(rc == 0 && strstr(err, want) != NULL && strstr(err, "--expect-fp") != NULL,
+              "v380 admin: without --expect-fp the enrol commands print the fingerprint (SHA-256 of the .pub file's last 1952 bytes) and name the option (F897)");
+    }
+
+    /* ---- F896, F899: what --check-config says of a valid file -------- */
+    {
+        char dir[256], cpath[256], text[2048];
+        (void)snprintf(dir, sizeof dir, "%s/i1", g_dir);          /* test_init's: its files exist */
+        (void)snprintf(cpath, sizeof cpath, "%s/v380.conf", g_dir);
+        const unsigned long me = (unsigned long)geteuid();
+#define V380_CONF(uids) \
+        (void)snprintf(text, sizeof text, \
+                       "store_path = %s/store.sqlite3\nkey_path = %s/server.ek\n" \
+                       "key_passphrase_file = %s/pass\nserver_id = authd\nlisten_port = 18443\n" \
+                       "site_socket = %s/v380-s.sock\nsite_uids = %lu\n" \
+                       "admin_socket = %s/v380-a.sock\nadmin_uids = %s\n", \
+                       dir, dir, dir, g_dir, me, g_dir, (uids))
+        char *argv[] = { "authd_admin", "--check-config", "--config", cpath, NULL };
+
+        V380_CONF("0");
+        (void)unlink(cpath);
+        CHECK(write_file(cpath, text, 0600) == 0 && chmod(cpath, 0600) == 0 &&
+              run_admin_capture(argv, err, sizeof err) == 0 && strstr(err, "F896") == NULL && strstr(err, "F899") == NULL,
+              "v380 admin: control: admin_uids = 0 in a 0600 file of one's own is valid and nothing is said of either");
+
+        V380_CONF("4242,4243");                           /* a list takes no spaces */
+        (void)unlink(cpath);
+        int rc = (write_file(cpath, text, 0600) == 0) ? run_admin_capture(argv, err, sizeof err) : -2;
+        CHECK(rc == 0 && strstr(err, "warning: admin_uids does not list 0: root is refused at the administrative socket") != NULL,
+              "v380 admin: --check-config says that an admin_uids without 0 refuses root (F896)");
+        const int named = (me != 0u) ? (strstr(err, "uid 4242 is in admin_uids and cannot use the administrative socket") != NULL &&
+                                        strstr(err, "uid 4243 is in admin_uids and cannot use the administrative socket") != NULL)
+                                     : (strstr(err, "admin_uids lists 2 uids other than 0 and cannot serve more than one") != NULL);
+        CHECK(rc == 0 && named,
+              "v380 admin: --check-config says that uids in admin_uids which are neither 0 nor the daemon's cannot connect (F896)");
+
+        char own[64];
+        (void)snprintf(own, sizeof own, "0,%lu", (me != 0u) ? me : 4242ul);
+        V380_CONF(own);
+        (void)unlink(cpath);
+        CHECK(write_file(cpath, text, 0600) == 0 && run_admin_capture(argv, err, sizeof err) == 0 &&
+              strstr(err, "F896") == NULL,
+              "v380 admin: control: 0 and one other uid (this user's, when not root) draws no warning");
+
+        V380_CONF("0");
+        (void)unlink(cpath);
+        rc = (write_file(cpath, text, 0600) == 0 && chmod(cpath, 0620) == 0) ? run_admin_capture(argv, err, sizeof err) : -2;
+        CHECK(rc == 0 && strstr(err, "warning: the configuration file is mode 0620: writable by its group or by everyone") != NULL,
+              "v380 admin: --check-config says when the configuration file is writable by its group (F899)");
+        rc = (chmod(cpath, 0602) == 0) ? run_admin_capture(argv, err, sizeof err) : -2;
+        CHECK(rc == 0 && strstr(err, "the configuration file is mode 0602") != NULL,
+              "v380 admin: or by everyone (F899)");
+        rc = (chmod(cpath, 0644) == 0) ? run_admin_capture(argv, err, sizeof err) : -2;
+        CHECK(rc == 0 && strstr(err, "F899") == NULL,
+              "v380 admin: control: a file others can read and not write draws no warning");
+        if (me == 0u) {
+            /* Only root can give a file away. Run by root the owner is not
+             * judged: by the book the file is the service user's, and the
+             * runbook's upgrade runs this very command with sudo. */
+            rc = (chmod(cpath, 0600) == 0 && chown(cpath, 4242, (gid_t)-1) == 0) ? run_admin_capture(argv, err, sizeof err) : -2;
+            CHECK(rc == 0 && strstr(err, "F899") == NULL,
+                  "v380 admin: run by root, --check-config says nothing of a configuration file that belongs to another user (F899; as root only)");
+        }
+        (void)unlink(cpath);
+#undef V380_CONF
+
+        /* Two of the warnings depend on who asks. Both askers are tried
+         * here, whoever runs this test (authd_cli_config_warnings_as). */
+        authd_config_t c;
+        authd_config_defaults(&c);
+        (void)snprintf(c.admin_socket, sizeof c.admin_socket, "%s/v380-a.sock", g_dir);
+        c.admin_uids[0] = 4242;
+        c.admin_uids[1] = 4243;
+        c.n_admin_uids = 2u;
+        int n = warnings_as(&c, 4242, err, sizeof err);
+        CHECK(n == 2 && strstr(err, "admin_uids does not list 0") != NULL &&
+              strstr(err, "uid 4243 is in admin_uids and cannot use the administrative socket") != NULL &&
+              strstr(err, "uid 4242 is in admin_uids") == NULL,
+              "v380 admin: asked as the service's user, a uid in admin_uids that is neither 0 nor its own is named, and its own is not (F896)");
+        n = warnings_as(&c, 0, err, sizeof err);
+        CHECK(n == 2 && strstr(err, "admin_uids does not list 0") != NULL &&
+              strstr(err, "admin_uids lists 2 uids other than 0 and cannot serve more than one") != NULL &&
+              strstr(err, "is in admin_uids and cannot use") == NULL,
+              "v380 admin: asked as root, which cannot know the service's user, they are counted (F896)");
+        c.admin_uids[0] = 0;
+        c.admin_uids[1] = 4242;
+        CHECK(warnings_as(&c, 0, err, sizeof err) == 0 && warnings_as(&c, 4242, err, sizeof err) == 0,
+              "v380 admin: control: 0 and the service's user draw nothing from either asker");
+
+        c.n_admin_uids = 1u;                                    /* 0 alone */
+        c.file_seen = 1;
+        c.file_uid = 4242;
+        c.file_mode = 0600u;
+        n = warnings_as(&c, 4243, err, sizeof err);
+        CHECK(n == 1 && strstr(err, "the configuration file belongs to uid 4242, which is neither root nor") != NULL,
+              "v380 admin: asked as the service's user, a configuration file that belongs to somebody else is said (F899)");
+        CHECK(warnings_as(&c, 0, err, sizeof err) == 0,
+              "v380 admin: asked as root, the owner of the configuration file is not judged: it is the service's user by the book (F899)");
+        CHECK(warnings_as(&c, 4242, err, sizeof err) == 0,
+              "v380 admin: control: a configuration file of the asker's own draws nothing");
+        c.file_uid = 0;
+        CHECK(warnings_as(&c, 4243, err, sizeof err) == 0,
+              "v380 admin: control: nor does root's");
+    }
+
+    /* ---- F900: rewrap and a passphrase file with CR LF line ends ----- */
+    {
+        char ek[256], oldp[256], crlf[256], lf[256], out1[256], out2[256];
+        (void)snprintf(ek, sizeof ek, "%s/i1/server.ek", g_dir);
+        (void)snprintf(oldp, sizeof oldp, "%s/i1/pass", g_dir);
+        (void)snprintf(crlf, sizeof crlf, "%s/v380-crlf", g_dir);
+        (void)snprintf(lf, sizeof lf, "%s/v380-lf", g_dir);
+        (void)snprintf(out1, sizeof out1, "%s/v380-a.ek", g_dir);
+        (void)snprintf(out2, sizeof out2, "%s/v380-b.ek", g_dir);
+        CHECK(write_file(crlf, "the words of a new passphrase\r\n", 0600) == 0 &&
+              write_file(lf, "the words of a new passphrase\n", 0600) == 0, "v380 admin: two passphrase files, one with CR LF");
+        int rc = run_admin_capture((char *[]){ "authd_admin", "rewrap", "--id", "authd", "--in", ek, "--out", out1,
+                                               "--old-passphrase-file", oldp, "--new-passphrase-file", crlf, NULL },
+                                   err, sizeof err);
+        CHECK(rc == 0 && strstr(err, "warning: the new passphrase ends in a carriage return") != NULL &&
+              strstr(err, "not from the same words typed at a prompt") != NULL,
+              "v380 admin: rewrap says when the new passphrase ends in a carriage return, and still writes the key (F900)");
+        rc = run_admin_capture((char *[]){ "authd_admin", "rewrap", "--id", "authd", "--in", ek, "--out", out2,
+                                           "--old-passphrase-file", oldp, "--new-passphrase-file", lf, NULL },
+                               err, sizeof err);
+        CHECK(rc == 0 && strstr(err, "carriage return") == NULL,
+              "v380 admin: control: the same words with a plain newline draw no warning");
+        (void)unlink(out1); (void)unlink(out2);
+    }
+}
+
 /* --------------------------- a rotation whose reply is refused or lost (V4-35) */
 
 /* CLAIMS D10 said "a CLI rotation whose session opens but whose reply is lost
@@ -2989,6 +3382,7 @@ int main(void)
 #endif
     test_admin_arguments();
     test_keygen_crlf();
+    test_v380_admin();
 
     char cmd[512];
     (void)snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

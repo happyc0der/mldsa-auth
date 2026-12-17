@@ -27,6 +27,7 @@
 #include "mldsa_wrap.h"
 #include "net_io.h"
 #include "ratelimit.h"
+#include "recovery.h"    /* RECOVERY_CODES_MAX */
 #include "secure_mem.h"
 #include "session.h"
 #include "store.h"
@@ -518,6 +519,19 @@ static int cmd_rewrap(int argc, char **argv, const char *prog)
         authd_secret_free(pa, la);
         return rc;
     }
+    /* V4-380, F900: said, not refused. A server key's passphrase may be any
+     * bytes at all, a carriage return among them; a person's, written by an
+     * editor that ends lines CR LF, has one they did not type, and the key
+     * then opens from this file and from nothing a prompt can be given
+     * (F465, which keygen refuses). This command is also the documented way
+     * to change a device key's passphrase, and holds the new one to no
+     * policy: that is said too. */
+    if (lb > 0u && pb[lb - 1u] == '\r') {
+        fprintf(stderr, "%s rewrap: warning: the new passphrase ends in a carriage return (a file with CR LF "
+                        "line ends?). The key will open from exactly this file, and not from the same words "
+                        "typed at a prompt. If that is not meant, rewrite the file with LF line ends and run "
+                        "this again (F900)\n", prog);
+    }
     mldsa_keypair_t kp;
     memset(&kp, 0, sizeof kp);
     uint8_t *img = NULL;
@@ -790,7 +804,7 @@ static int cli_id_in_bounds(const char *v)
  * a device of an existing user-role account. */
 static int cmd_enroll(int argc, char **argv, const char *prog, const char *sub, const char *cmd)
 {
-    const char *sock = NULL, *user = NULL, *handle = NULL, *pubpath = NULL, *label = NULL;
+    const char *sock = NULL, *user = NULL, *handle = NULL, *pubpath = NULL, *label = NULL, *expect = NULL;
     for (int i = 2; i < argc; i++) {
         const int has = (i + 1 < argc);
         if (strcmp(argv[i], "--socket") == 0 && has)      { sock = argv[++i]; }
@@ -798,11 +812,28 @@ static int cmd_enroll(int argc, char **argv, const char *prog, const char *sub, 
         else if (strcmp(argv[i], "--handle") == 0 && has) { handle = argv[++i]; }
         else if (strcmp(argv[i], "--pub") == 0 && has)    { pubpath = argv[++i]; }
         else if (strcmp(argv[i], "--label") == 0 && has)  { label = argv[++i]; }
+        else if (strcmp(argv[i], "--expect-fp") == 0 && has) { expect = argv[++i]; }
         else { return unexpected(prog, sub, argv[i]); }
     }
     if (sock == NULL || user == NULL || handle == NULL || pubpath == NULL) {
         return need(prog, sub,
-                    "--socket PATH --user ID --handle H --pub H.pub [--label TEXT]");
+                    "--socket PATH --user ID --handle H --pub H.pub [--label TEXT] [--expect-fp HEX]");
+    }
+    /* V4-380, F897: the fingerprint the key's owner read out, 64 hex digits
+     * in either case. Checked for its form here, before the file is read. */
+    if (expect != NULL) {
+        size_t n = 0;
+        for (; expect[n] != '\0'; n++) {
+            const char ch = expect[n];
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) {
+                n = 0;
+                break;
+            }
+        }
+        if (n != 2u * crypto_hash_sha256_BYTES) {
+            fprintf(stderr, "%s %s: --expect-fp is a fingerprint: 64 hexadecimal digits\n", prog, sub);
+            return EX_USAGE;
+        }
     }
     /* F344: this subcommand reads its own arguments, and F300's bounds
      * never reached it: an empty user, or one with a byte the daemon
@@ -829,6 +860,39 @@ static int cmd_enroll(int argc, char **argv, const char *prog, const char *sub, 
     const demo_keys_status_t ps = demo_keys_load_public(pubpath, hid, hid_len, pk);
     if (ps != DEMO_KEYS_OK) {
         return failed(prog, sub, pubpath, demo_keys_status_name(ps));
+    }
+    /* V4-380, F897: what is about to be enrolled, said BEFORE it is sent.
+     * The .pub file came from somebody, by mail or a shared folder, and
+     * whoever could change it on the way gets their own key enrolled -- as
+     * an operator, with enroll-operator. The runbook said to check with the
+     * owner that the file is theirs, and neither side had a value to
+     * compare until the daemon's `OK fp=` after the fact. The fingerprint
+     * is the daemon's: SHA-256 of the 1952-byte public key. The owner gets
+     * theirs from their own copy of the file (the runbook gives the
+     * command); with --expect-fp a difference ends this run with nothing
+     * sent. */
+    {
+        uint8_t fp[crypto_hash_sha256_BYTES];
+        char fp_hex[2u * sizeof fp + 1u];
+        (void)crypto_hash_sha256(fp, pk, sizeof pk);
+        hexify(fp_hex, fp, sizeof fp);
+        fprintf(stderr, "%s %s: the key in %s has the fingerprint\n  %s\n", prog, sub, pubpath, fp_hex);
+        if (expect != NULL) {
+            char want[2u * sizeof fp + 1u];
+            for (size_t i = 0; i < 2u * sizeof fp; i++) {
+                const char ch = expect[i];
+                want[i] = (ch >= 'A' && ch <= 'F') ? (char)(ch - 'A' + 'a') : ch;
+            }
+            want[2u * sizeof fp] = '\0';
+            if (strcmp(want, fp_hex) != 0) {
+                fprintf(stderr, "%s %s: failed: %s: fingerprint-mismatch: this is not the key --expect-fp names. "
+                                "Nothing was sent\n", prog, sub, pubpath);
+                return EX_FAIL;
+            }
+        } else {
+            fprintf(stderr, "%s %s: compare it with the one its owner reads to you from their own copy, or give "
+                            "theirs with --expect-fp and a difference stops the enrolment\n", prog, sub);
+        }
     }
     char *pk_hex = (char *)malloc(2u * sizeof pk + 1u);
     if (pk_hex == NULL) {
@@ -954,6 +1018,15 @@ static int cmd_backup(int argc, char **argv, const char *prog)
             fprintf(stderr, "%s backup: --path is printable ASCII only: the daemon refuses any other byte\n", prog);
             return EX_USAGE;
         }
+    }
+    /* V4-380, F898: the daemon answers this `malformed` too; here it is
+     * said why. */
+    if (authd_backup_name_is_sidecar(path)) {
+        fprintf(stderr, "%s backup: --path must not end in -journal, -wal or -shm: SQLite reads a file of "
+                        "that name beside a database as part of it, and a copy written onto the store's "
+                        "own would stop every read-only check until the daemon next starts and deletes it\n",
+                prog);
+        return EX_USAGE;
     }
     if (2u * plen + 8u >= sizeof args) {
         return failed(prog, "backup", path, "request-too-long");
@@ -1215,7 +1288,7 @@ static int cmd_pseudonym(int argc, char **argv, const char *prog)
 /* Delegates to the SAME authd_config_load() and authd_config_check_paths()
  * the daemon calls. Not a second validator: two validators drift, and the one
  * an operator runs would then approve a config the one that matters rejects. */
-int authd_cli_config_warnings(const authd_config_t *cfg, const char *prog)
+int authd_cli_config_warnings_as(const authd_config_t *cfg, const char *prog, uid_t me)
 {
     int said = 0;
     /* F420. Not a refusal: a single-user development setup is this shape. */
@@ -1244,7 +1317,88 @@ int authd_cli_config_warnings(const authd_config_t *cfg, const char *prog)
             said++;
         }
     }
+    /* V4-380, F896: who can use admin.sock. The daemon makes it mode 0600,
+     * its own; the kernel then lets in root and the daemon's own user, and
+     * of those the daemon closes on any uid that is not in admin_uids. So a
+     * uid in the list that is neither 0 nor the daemon's can never connect,
+     * and a list without 0 refuses root -- `admin_uids = 1001`, an
+     * administrator's own account, leaves nobody able to disable a user,
+     * revoke an operator's device or take a backup, and it was "valid".
+     * Said, not refused: the logins themselves are unaffected. Which uid is
+     * the daemon's is known only when this runs as it (the unit's
+     * ExecStartPre does), so run by root this can only count. */
+    {
+        int lists_root = 0;
+        size_t others = 0;
+        for (size_t i = 0; i < cfg->n_admin_uids; i++) {
+            if (cfg->admin_uids[i] == 0) {
+                lists_root = 1;
+            } else {
+                others++;
+            }
+        }
+        if (cfg->admin_socket[0] != '\0' && cfg->n_admin_uids > 0u) {
+            if (!lists_root) {
+                fprintf(stderr,
+                        "%s: warning: admin_uids does not list 0: root is refused at the administrative "
+                        "socket. The socket is made mode 0600 and owned by the daemon's user, so the only "
+                        "other uid that can reach it is the daemon's own. List 0 to run authd_admin as "
+                        "root (F896).\n", prog);
+                said++;
+            }
+            if (me != 0) {
+                for (size_t i = 0; i < cfg->n_admin_uids; i++) {
+                    if (cfg->admin_uids[i] != 0 && cfg->admin_uids[i] != me) {
+                        fprintf(stderr,
+                                "%s: warning: uid %lu is in admin_uids and cannot use the administrative "
+                                "socket: it is made mode 0600 and owned by the daemon's user (uid %lu here), "
+                                "and only that user and root can connect to it (F896).\n",
+                                prog, (unsigned long)cfg->admin_uids[i], (unsigned long)me);
+                        said++;
+                    }
+                }
+            } else if (others > 1u) {
+                fprintf(stderr,
+                        "%s: warning: admin_uids lists %zu uids other than 0 and cannot serve more than one "
+                        "of them: the administrative socket is made mode 0600 and owned by the daemon's "
+                        "user, and only that user and root can connect to it (F896).\n", prog, others);
+                said++;
+            }
+        }
+    }
+    /* V4-380, F899: the file that names the store, the key, the passphrase
+     * file and the three uid lists. Whoever can write it decides the next
+     * start. The passphrase file's owner and mode are checked and refused;
+     * this one's were not looked at. Said, not refused: spec 16 gives the
+     * shape (0600, the service's user) and a deployment that grew another
+     * still starts. */
+    if (cfg->file_seen) {
+        if ((cfg->file_mode & 022u) != 0u) {
+            fprintf(stderr,
+                    "%s: warning: the configuration file is mode %04o: writable by its group or by "
+                    "everyone. Whoever can write it chooses the store, the key and who may use the "
+                    "sockets at the next start. Make it 0600 (F899).\n", prog, (unsigned)cfg->file_mode);
+            said++;
+        }
+        /* Whose it is, asked only as the service's user. Run by root -- the
+         * runbook's upgrade does (`sudo authd_admin --check-config`) -- the
+         * file is the service user's, which is the shape spec 16 gives, and
+         * root cannot tell that user from any other: as first written this
+         * warned of every deployment made by the book. */
+        if (me != 0 && cfg->file_uid != 0 && cfg->file_uid != me) {
+            fprintf(stderr,
+                    "%s: warning: the configuration file belongs to uid %lu, which is neither root nor "
+                    "the user this runs as (%lu): that user can rewrite it (F899).\n",
+                    prog, (unsigned long)cfg->file_uid, (unsigned long)me);
+            said++;
+        }
+    }
     return said;
+}
+
+int authd_cli_config_warnings(const authd_config_t *cfg, const char *prog)
+{
+    return authd_cli_config_warnings_as(cfg, prog, geteuid());
 }
 
 static int cmd_check_config(int argc, char **argv, const char *prog)
@@ -1324,12 +1478,16 @@ static void admin_usage(const char *prog)
             "  %s rewrap          --id ID --in OLD.ek --out NEW.ek\n"
             "                     --old-passphrase-file A --new-passphrase-file B\n"
             "  %s enroll-operator --socket S --user ID --handle H --pub H.pub [--label TEXT]\n"
+            "                     [--expect-fp HEX]\n"
             "  %s enroll-device   --socket S --user ID --handle H --pub H.pub [--label TEXT]\n"
+            "                     [--expect-fp HEX]\n"
             "                     (a device for a user-role account; creates the user if\n"
             "                      there is none, so check with list-devices first)\n"
             "  %s disable-user    --socket S --user ID --reason TEXT\n"
             "  %s enable-user     --socket S --user ID\n"
             "  %s revoke-device   --socket S --handle H --reason TEXT\n"
+            "  %s recovery-issue  --socket S --user ID --count N   (1..16; the codes are\n"
+            "                     printed once, and replace the ones the user had)\n"
             "  %s list-users      --socket S\n"
             "  %s list-devices    --socket S --user ID\n"
             "  %s audit-tail      --socket S --n N        (1..24)\n"
@@ -1348,7 +1506,8 @@ static void admin_usage(const char *prog)
             "Passphrases are FILES (mode 0600, owned by you). There is no prompt and no\n"
             "environment variable: argv and the environment are readable by other processes.\n"
             "Exit: 0 ok, 1 operation failed, 2 usage, 3 configuration.\n",
-            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog,
+            prog);
 }
 
 static int admin_dispatch(int argc, char **argv, const char *prog);
@@ -1411,6 +1570,41 @@ static int admin_dispatch(int argc, char **argv, const char *prog)
         opt_t o[] = { { "--handle", "handle", 1, 1, NULL }, { "--reason", "reason", 1, 1, NULL } };
         return online(argc, argv, prog, sub, "REVOKE-DEVICE", o, 2,
                       "--socket PATH --handle H --reason TEXT");
+    }
+    /* V4-380, F894: recovery codes for a user, minted by the operator. The
+     * daemon has taken RECOVERY-ISSUE on this socket all along (and an
+     * OPERATOR's codes on this socket only), and the one way to send it was
+     * a line written by hand. It is the way back for somebody whose only
+     * device was a browser: revoking the device ended their codes (F164),
+     * the site's sign-up says user-exists, and enroll-device wants a .pub
+     * file, which no page hands out. With one code they use the site's
+     * recovery page, which enrols the browser's new key. --count is
+     * required and is the daemon's 1..RECOVERY_CODES_MAX; what is sent is
+     * the number that was parsed (F263). The reply is the codes, on standard
+     * output, once. */
+    if (strcmp(sub, "recovery-issue") == 0) {
+        char count_canon[24];
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--count") == 0 && i + 1 < argc) {
+                uint64_t v = 0;
+                if (demo_parse_u64(argv[i + 1], 1u, RECOVERY_CODES_MAX, &v) != 0) {
+                    fprintf(stderr, "%s recovery-issue: --count must be 1..%u\n", prog,
+                            (unsigned)RECOVERY_CODES_MAX);
+                    return EX_USAGE;
+                }
+                (void)snprintf(count_canon, sizeof count_canon, "%llu", (unsigned long long)v);
+                argv[i + 1] = count_canon;
+            }
+        }
+        opt_t o[] = { { "--user", "user", 1, 1, NULL }, { "--count", "count", 0, 1, NULL } };
+        const int rc = online(argc, argv, prog, sub, "RECOVERY-ISSUE", o, 2,
+                              "--socket PATH --user ID --count 1..16");
+        if (rc == EX_OK) {
+            fprintf(stderr, "%s recovery-issue: these are shown once and kept nowhere. Whoever holds one can "
+                            "enrol a device as this user, so give them to the user and to nobody else. The "
+                            "codes the user had before this no longer work.\n", prog);
+        }
+        return rc;
     }
     if (strcmp(sub, "list-users") == 0) {
         return online(argc, argv, prog, sub, "LIST-USERS", NULL, 0, "--socket PATH");

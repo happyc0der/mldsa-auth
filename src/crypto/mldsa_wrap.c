@@ -119,3 +119,87 @@ int mldsa_verify(const uint8_t *msg, size_t msg_len,
 
     return (rc == OQS_SUCCESS) ? 0 : -1;
 }
+
+/* V4-380, F892: a program's own signatures. The context string is what keeps
+ * them apart from the handshake's, so the three cases in which there would
+ * be none -- no pointer, no bytes, more bytes than FIPS 204 allows -- are
+ * refused here, before liboqs is asked. liboqs reads an absent context as
+ * the empty one, which is the handshake's. */
+static int ctx_usable(const uint8_t *ctx, size_t ctx_len) {
+    return ctx != NULL && ctx_len >= 1u && ctx_len <= MLDSA_CTX_MAX_BYTES;
+}
+
+int mldsa_sign_ctx(uint8_t *sig_out, size_t *sig_len,
+                   const uint8_t *msg, size_t msg_len,
+                   const uint8_t *ctx, size_t ctx_len,
+                   const mldsa_keypair_t *kp) {
+    if (sig_len != NULL) {
+        *sig_len = 0;
+    }
+    if (sig_out != NULL) {
+        memset(sig_out, 0, MLDSA_SIGNATURE_MAX_BYTES);
+    }
+    if (sig_out == NULL || sig_len == NULL || kp == NULL || kp->secret_key == NULL) {
+        return -1;
+    }
+    if (msg == NULL && msg_len != 0) {
+        return -1;
+    }
+    if (!ctx_usable(ctx, ctx_len)) {         /* no context: that is the handshake's signature */
+        return -1;
+    }
+
+    OQS_SIG *sig = OQS_SIG_new(MLDSA_ALG_NAME);
+    if (sig == NULL) {
+        return -1;
+    }
+    /* sig_with_ctx_support: a liboqs whose ML-DSA-65 took no context would
+     * answer an error for a non-empty one; it is asked first so that the
+     * refusal does not rest on that. */
+    if (sig->length_signature != MLDSA_SIGNATURE_MAX_BYTES || !sig->sig_with_ctx_support) {
+        OQS_SIG_free(sig);
+        return -1;
+    }
+
+    size_t out_len = 0;
+    OQS_STATUS rc = OQS_SIG_sign_with_ctx_str(sig, sig_out, &out_len, msg, msg_len,
+                                              ctx, ctx_len, kp->secret_key);
+    OQS_SIG_free(sig);
+
+    if (rc != OQS_SUCCESS || out_len != MLDSA_SIGNATURE_MAX_BYTES) {
+        memset(sig_out, 0, MLDSA_SIGNATURE_MAX_BYTES);
+        return -1;
+    }
+    *sig_len = out_len;
+    return 0;
+}
+
+int mldsa_verify_ctx(const uint8_t *msg, size_t msg_len,
+                     const uint8_t *sig_bytes, size_t sig_len,
+                     const uint8_t *ctx, size_t ctx_len,
+                     const uint8_t public_key[MLDSA_PUBLIC_KEY_BYTES]) {
+    if (sig_bytes == NULL || public_key == NULL) {
+        return -1;
+    }
+    if (msg == NULL && msg_len != 0) {
+        return -1;
+    }
+    if (!ctx_usable(ctx, ctx_len)) {         /* no context: that is the handshake's check */
+        return -1;
+    }
+
+    OQS_SIG *sig = OQS_SIG_new(MLDSA_ALG_NAME);
+    if (sig == NULL) {
+        return -1;
+    }
+    if (sig->length_public_key != MLDSA_PUBLIC_KEY_BYTES || sig->length_signature != MLDSA_SIGNATURE_MAX_BYTES ||
+        !sig->sig_with_ctx_support) {
+        OQS_SIG_free(sig);
+        return -1;
+    }
+    OQS_STATUS rc = OQS_SIG_verify_with_ctx_str(sig, msg, msg_len, sig_bytes, sig_len,
+                                                ctx, ctx_len, public_key);
+    OQS_SIG_free(sig);
+
+    return (rc == OQS_SUCCESS) ? 0 : -1;
+}

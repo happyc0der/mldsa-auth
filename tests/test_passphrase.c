@@ -132,6 +132,23 @@ int main(int argc, char **argv)
           "common: a word with a year and a symbol is still found, and digits in an unlisted passphrase cost nothing (the controls)");
 
     /* ---- predictable ---- */
+    /* V4-380 (F901): a run is a run in any alphabet. The rule read the three
+     * ASCII classes only, so an alphabet outside ASCII in its own order was
+     * twelve unrelated characters out of a hundred, ~79 bits. What the policy
+     * still cannot see outside ASCII -- a word, a keyboard row -- is F901's
+     * open part, and the last check here is its measure. */
+    CHECK(v("\xd0\xb0\xd0\xb1\xd0\xb2\xd0\xb3\xd0\xb4\xd0\xb5\xd0\xb6\xd0\xb7\xd0\xb8\xd0\xb9\xd0\xba\xd0\xbb", &r) ==
+              PP_PREDICTABLE && r.code_points == 12u && (r.reasons & PP_R_SEQUENCE) != 0u && r.est_bits < 30u,
+          "predictable: the first twelve letters of the Cyrillic alphabet, in order, are a run (F901)");
+    CHECK(v("\xcf\x89\xcf\x88\xcf\x87\xcf\x86\xcf\x85\xcf\x84\xcf\x83\xcf\x82\xcf\x81\xcf\x80\xce\xbf\xce\xbe", &r) ==
+              PP_PREDICTABLE && (r.reasons & PP_R_SEQUENCE) != 0u && r.est_bits < 30u,
+          "predictable: the Greek alphabet backwards from omega is a run as well (F901)");
+    CHECK(v("\xd1\x89\xd1\x84\xd0\xb6\xd1\x8f\xd1\x8b\xd0\xb1\xd1\x86\xd0\xba\xd1\x8d\xd0\xbc\xd1\x8e\xd0\xb3", &r) ==
+              PP_OK && r.code_points == 12u && (r.reasons & PP_R_SEQUENCE) == 0u,
+          "ok: twelve Cyrillic letters in no order are not a run (the control for the two above)");
+    CHECK(v("\xd0\xb9\xd1\x86\xd1\x83\xd0\xba\xd0\xb5\xd0\xbd\xd0\xb3\xd1\x88\xd1\x89\xd0\xb7\xd1\x85\xd1\x8a", &r) ==
+              PP_OK,
+          "ok, and it should not be: the top row of a Russian keyboard still passes -- rows and words outside ASCII are not known to the policy (F901, open)");
     CHECK(v("zzzzzzzzzzzz", &r) == PP_PREDICTABLE && (r.reasons & PP_R_REPEATS) != 0u && r.est_bits < PP_MIN_BITS,
           "predictable: one character repeated (also one repeated unit -- either rule refuses it)");
     /* Only the repeat discount can decide this one: four runs, no single

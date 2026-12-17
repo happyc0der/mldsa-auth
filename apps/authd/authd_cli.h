@@ -55,6 +55,15 @@ const char *authd_cli_timeout_hint(const char *cmd);
  * unit's ExecStartPre puts it in the journal. Returns how many it printed. */
 int authd_cli_config_warnings(const authd_config_t *cfg, const char *prog);
 
+/* The same, for a caller whose effective uid is `me` (V4-380). Two of the
+ * warnings depend on who asks: run as the service's user, each uid in
+ * admin_uids that can never reach the administrative socket is named and the
+ * configuration file's owner is looked at; run as root, which cannot know
+ * the service's user, the first is a count and the second is not asked.
+ * authd_cli_config_warnings() is this with geteuid(). Exposed so that a test
+ * can ask as both, whoever runs it. */
+int authd_cli_config_warnings_as(const authd_config_t *cfg, const char *prog, uid_t me);
+
 /* `mldsa-authd --check-config`'s one line on standard output, "is valid"
  * with the figures the daemon would run at. Here and not in authd_main.c,
  * which cannot name standard output (F754). */

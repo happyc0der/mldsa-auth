@@ -277,7 +277,11 @@ static uint32_t estimate(const uint32_t *cp, size_t n, uint32_t *reasons)
             *reasons |= PP_R_REPEATS;
         } else if (i >= 2 && (cp[i] - cp[i - 1]) == (cp[i - 1] - cp[i - 2]) &&
                    (cp[i] - cp[i - 1] == 1u || cp[i - 1] - cp[i] == 1u) &&
-                   (class_of(cp[i]) & (C_LOWER | C_UPPER | C_DIGIT)) != 0u) {
+                   (class_of(cp[i]) & (C_LOWER | C_UPPER | C_DIGIT | C_OTHER)) != 0u) {
+            /* V4-380 (F901): C_OTHER as well. An alphabet outside ASCII in its
+             * own order is a run like any other, and was credited as twelve
+             * unrelated characters of a hundred: the Cyrillic alphabet's first
+             * twelve letters passed at ~79 bits where abcdefghijkl has 19. */
             total += PREDICTED_MILLIBITS;
             *reasons |= PP_R_SEQUENCE;
         } else if (i >= 2 && keyboard_walk(cp[i - 2], cp[i - 1], cp[i])) {

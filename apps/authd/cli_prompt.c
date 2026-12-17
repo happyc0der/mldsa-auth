@@ -56,7 +56,15 @@ static void say(int fd, const char *s)
 /* The stop signals are caught too (F203): a process stopped at the prompt
  * hands the terminal to a shell that turns echo back on, and one that merely
  * resumed its read would have the rest of the passphrase typed in clear. */
-static const int k_sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU };
+/* The four after SIGQUIT are the rest of the signals one process can send
+ * another, or a timer or a closed pipe can raise, whose default is to end the
+ * process (V4-380, F906): a `kill -USR1` or an alarm inherited from a wrapper
+ * ended the prompt with echo still off. A fault (SIGSEGV, SIGBUS, ...) and
+ * SIGKILL are not in the list: the first is not survivable in any state worth
+ * restoring from, the second cannot be caught. */
+static const int k_sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT,
+                              SIGUSR1, SIGUSR2, SIGALRM, SIGPIPE,
+                              SIGTSTP, SIGTTIN, SIGTTOU };
 #define N_SIGS (sizeof k_sigs / sizeof k_sigs[0])
 
 static void on_signal(int sig)
@@ -67,6 +75,15 @@ static void on_signal(int sig)
 static int is_stop(int sig)
 {
     return sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU;
+}
+
+/* The four V4-380 added. Where the program that started this one had one of
+ * them ignored, it stays ignored for the length of the prompt as well: until
+ * V4-380 it did nothing to a prompt, and a wrapper that ignores SIGPIPE or
+ * uses SIGUSR1 for its own ends must not find its prompts ended by it. */
+static int is_added(int sig)
+{
+    return sig == SIGUSR1 || sig == SIGUSR2 || sig == SIGALRM || sig == SIGPIPE;
 }
 
 cli_prompt_status_t cli_prompt_read(int fd, const char *prompt, uint8_t **out, size_t *out_len)
@@ -95,6 +112,9 @@ cli_prompt_status_t cli_prompt_read(int fd, const char *prompt, uint8_t **out, s
     g_caught = 0;
     for (size_t i = 0; i < N_SIGS; i++) {
         (void)sigaction(k_sigs[i], NULL, &old[i]);
+        if (is_added(k_sigs[i]) && old[i].sa_handler == SIG_IGN) {
+            continue;                      /* ignored before the prompt: ignored during it */
+        }
         if (is_stop(k_sigs[i]) && old[i].sa_handler == SIG_IGN) {
             continue;                      /* no job control here: it stays ignored */
         }
