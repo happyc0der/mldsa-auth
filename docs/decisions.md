@@ -24970,3 +24970,57 @@ Counts: 1002 mutations, 183 campaigns, 1057 anchors; 914 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636, F644, F872, F892, F900, F901, F902, F903, F904, F908,
 F910, F911 and F913 open); spec v1.136, 196 errata; 70 tests.
+
+## V4-381: the runbook's step 21, rehearsed (F915)
+
+**The first run of V4-378 to V4-380 on GitHub's runners**: CI 50184271714
+on `32099e8`, 14 of 16. The fourteen include what those three steps could
+not run where they were made: macOS in Debug, ASan and UBSan; the
+WebAssembly and browser job, so `passphrase.c`'s changed run rule has now
+run in the browser's module; the offline build with the second project
+beside it; both Release jobs; the specification checks. The two that
+failed are the runbook's rehearsals, on both Ubuntus, at step 21. The
+nightly and ProVerif have still not run on these steps.
+
+**F915 (Low).** V4-380 gave step 21 three command blocks that name a user,
+a handle and a fingerprint in capitals. The rehearsal runs every block as
+it stands and wants a substitution declared wherever one holds a
+placeholder. V4-380 declared none, and `recovery-issue --user USER` was
+refused, there being no user of that name. No command in the runbook was
+wrong, and its text is not changed. `tools/rehearse_runbook.py` now fills
+the three: USER is the account the browser signs up in step 16's check,
+which is of role `user` as both paragraphs are, and HANDLE is a key the
+harness makes as that user would on a new machine. What the blocks say
+they print is expected of the step: one recovery code, the digest of the
+key in the `.pub` file, the daemon's `OK fp=` carrying that same value,
+and then a login by the device just enrolled.
+
+V4-380 said it had run no rehearsal, the container it was made in having
+no systemd. It ran the gate that runs anywhere, `--check-substitutions`,
+and that passed: it sees a substitution that has stopped matching, not a
+placeholder that never had one. **That gap is recorded in F915's row and
+not closed here.** Closing it is a rule about what a placeholder looks
+like in a command block, with a gate and its own mutants; the rehearsal
+catches the same thing five minutes after a push.
+
+Checks. The step as the harness renders it (its own substitutions, the
+lines it adds before and after, its trap on a failing command) was run
+against a daemon started by hand in the container, with an operator `you`
+disabled and a user `browser-user` enrolled, as steps 11, 16 and 20 leave
+them. `sudo` was dropped and the socket path and the port replaced;
+nothing else. Exit 0, and each of the step's six expectations holds on
+that output, read by the harness's own table. `--check-substitutions`: 20
+substitutions, PASS. No committed mutant is in either file this step
+changes, so none was owed. The Debug suite, 65 of 65; no source file
+changed, and the other four trees were not run again.
+
+**Not run here**: the rehearsal. It runs when this commit is on a runner.
+No campaign: what changed is a table the rehearsal itself exercises.
+
+No specification text changed. REPRODUCE now cites CI 50184271714 beside
+V4-377's runs.
+
+Counts: 1002 mutations, 183 campaigns, 1057 anchors; 915 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636, F644, F872, F892, F900, F901, F902, F903, F904, F908,
+F910, F911 and F913 open); spec v1.136, 196 errata; 70 tests.

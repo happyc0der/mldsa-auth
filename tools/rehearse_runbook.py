@@ -117,6 +117,24 @@ SUBST.update({
     22: [("git pull --ff-only",
           "# (git pull: this host already holds the source under test)",
           "the runner's copy is the commit under test, with nowhere to pull from")],
+    # V4-381 (F915): the three blocks V4-380 gave step 21 name a user, a
+    # handle and a fingerprint in capitals, and V4-380 declared nothing for
+    # them here. Run as written, the first was refused (`invalid`: nobody on
+    # this host is called USER) and the step failed, on the one kind of host
+    # a rehearsal runs on. USER is the account the browser signed up in step
+    # 16's check: role `user`, as both paragraphs are about. HANDLE is a key
+    # the harness makes as that user would on a new machine (PRE).
+    21: [("--user USER --count 1",
+          "--user browser-user --count 1",
+          "the placeholder, filled with the user the browser signed up in step 16's check"),
+         ("tail -c 1952 HANDLE.pub | sha256sum",
+          "tail -c 1952 $H2.pub | sha256sum",
+          "the placeholder, filled with the .pub file of a key the harness made as that user would"),
+         ("--user USER --handle HANDLE --pub HANDLE.pub --expect-fp THE-64-DIGITS",
+          "--user browser-user --handle $H2 --pub $H2.pub \\\n"
+          "    --expect-fp $(tail -c 1952 $H2.pub | sha256sum | cut -c1-64) | tee /tmp/enrol21.out",
+          "the placeholders, filled with that user, that key and the 64 digits the block above it "
+          "prints; the daemon's answer is kept for the harness's check")],
 })
 
 # steps whose blocks are not for this host
@@ -152,6 +170,12 @@ PRE = {
          "echo \"left-after-loss=$(sudo ls /var/lib/mldsa-authd/ | grep -cE '^(server\\.(ek|pub)|store\\.sqlite3.*)$' || true)\""],
     11: ["sudo cp /var/lib/mldsa-authd/server.pub ./server.pub",
          "openssl rand -base64 33 | tr -d '\\n' > ~/op.pass; chmod 600 ~/op.pass"],
+    # V4-381 (F915): step 21's command-line route begins "They run
+    # `authd_client keygen` and send you the `.pub` file". The harness is
+    # they: a second key, in a directory of its own, under the passphrase
+    # file step 11 made, and its .pub file beside the first one's.
+    21: ["H2=$(authd_client keygen --dir ~/.mldsa-second --passphrase-file ~/op.pass | tail -n 1); "
+         "cp ~/.mldsa-second/$H2.pub ./$H2.pub"],
 }
 
 # The device's login, as step 11 makes it; and the same with the copy of the
@@ -185,7 +209,15 @@ POST = {
          "daemon=$(systemctl is-active mldsa-authd || true)\"; sudo rm -f /dev/shm/probe.sqlite3; sudo rm -rf /srv/probe.d"],
     19: [LOGIN_OLD + " > /tmp/old.out 2>&1 && echo old-key-ACCEPTED || echo old-key-refused; tail -n 2 /tmp/old.out"],
     20: [LOGIN + " > /tmp/dis.out 2>&1 && echo disabled-user-ACCEPTED || echo disabled-user-refused; tail -n 2 /tmp/dis.out"],
-    21: [LOGIN],
+    # V4-381 (F915): the device step 21 enrolled by its fingerprint logs in,
+    # and the fingerprint the daemon answered is the one sha256sum printed
+    # from the .pub file (the runbook says the two are the same value).
+    21: [LOGIN,
+         LOGIN.replace("$HANDLE", "$H2").replace("~/.mldsa/", "~/.mldsa-second/")
+         + " > /tmp/second.out 2>&1 && echo second-device-ACCEPTED || echo second-device-refused; "
+           "tail -n 2 /tmp/second.out",
+         "echo \"fp-agrees=$([ \"$(tail -c 1952 $H2.pub | sha256sum | cut -c1-64)\" = "
+         "\"$(grep -oE 'fp=[0-9a-f]{64}' /tmp/enrol21.out | head -n 1 | cut -c4-)\" ] && echo yes || echo no)\""],
     22: [LOGIN],
     # V4-153: the restored daemon serves the device enrolled in step 11 with
     # the pin it has had since then, and the restored chain verifies.
@@ -366,7 +398,15 @@ EXPECT = {
     15: [r"(?m)^idh=[0-9a-f]{16}$", r"event=login-code-issued.*idh="],
     19: [r"(?m)^[A-Za-z0-9_-]{43}$", r"(?m)^old-key-refused$"],
     20: [r"(?m)^disabled-user-refused$"],
-    21: [r"(?m)^[A-Za-z0-9_-]{43}$"],
+    # V4-381 (F915): after the login, what the three blocks of V4-380 say
+    # they print: one recovery code, the digest of the key in the .pub file,
+    # the daemon's answer to the enrolment; then that device's own login.
+    21: [r"(?m)^[A-Za-z0-9_-]{43}$",
+         r"(?m)^OK codes=[0-9A-HJKMNP-TV-Z]{16}$",
+         r"(?m)^[0-9a-f]{64}  -$",
+         r"(?m)^OK fp=[0-9a-f]{64}",
+         r"(?m)^second-device-ACCEPTED$",
+         r"(?m)^fp-agrees=yes$"],
     22: [r"OK: every discovered executable carries the full hardening set \[Linux\]",
          r"event=started", r"(?m)^[A-Za-z0-9_-]{43}$"],
     23: [r"wrote /var/lib/mldsa-authd/server\.ek\.new \(MLDSAEK1 version 2, mode 0600\)",

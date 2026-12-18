@@ -194,7 +194,9 @@ is not compiled). ADVISORIES.md accounts for every one.
   headless-browser job, `caddy proxy (Linux, Docker)`, and the runbook
   rehearsed top to bottom under systemd (V4-99; on two Ubuntus since
   V4-103). 16 jobs; run
-  47035644600 on `8a94631` (V4-377): 16/16.
+  47035644600 on `8a94631` (V4-377): 16/16. Run 50184271714 on `32099e8`
+  (V4-380), the first of V4-378 to V4-380 on a runner: 14/16, both
+  rehearsals stopping at the runbook's step 21 (audit F915, fixed in V4-381).
 - **Nightly** (`.github/workflows/nightly.yml`): every committed mutation
   campaign on fresh ASan trees, 600 s on each of twelve fuzz targets, the
   ProVerif model and its controls. Run 50023853863 on `8a94631`: 196/196, all 181
