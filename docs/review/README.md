@@ -86,7 +86,7 @@ register says how. Still open:
 
 | Finding | Severity | In one line |
 |---|---|---|
-| F91 | Info | Two advisories affect liboqs 0.16.0 in LMS/HSS, which this build does not compile (the second, GHSA-xv6c-h66p-6mfq, found in V4-38). **Mitigated in V4-14d**: both fixes are in 0.17.0, which is not yet released, and a CTest now fails if the linked archive ever holds LMS, HSS or XMSS code |
+| F91 | Info | Two advisories affect liboqs 0.16.0 in LMS/HSS, which this build does not compile (the second, GHSA-xv6c-h66p-6mfq, found in V4-38). **Mitigated in V4-14d**: both fixes are in 0.17.0, released 2026-12-09 and not adopted here (the pin is still 0.16.0; the bump is the owner's decision, V4-383), and a CTest fails if the linked archive ever holds LMS, HSS or XMSS code |
 
 Three rows older than the packet also stay open, by their own account (this
 page said only F91 until V4-38, F120):

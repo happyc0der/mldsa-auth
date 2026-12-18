@@ -199,8 +199,11 @@ is not compiled). ADVISORIES.md accounts for every one.
   rehearsals stopping at the runbook's step 21 (audit F915). Run 50189833014
   on `cb2a165` (V4-381): 14/16 again, the same two jobs at the same step;
   V4-381's fix named a user the host no longer had (audit F916, fixed in
-  V4-382, which no runner has run yet).
+  V4-382). Run 50323630608 on `abd0325` (V4-382): 16/16, step 21 passing
+  in both rehearsals.
 - **Nightly** (`.github/workflows/nightly.yml`): every committed mutation
   campaign on fresh ASan trees, 600 s on each of twelve fuzz targets, the
   ProVerif model and its controls. Run 50023853863 on `8a94631`: 196/196, all 181
-  campaigns among them.
+  campaigns among them. Run 50326432693 on `abd0325` (V4-382), the first on
+  V4-378 to V4-382: 198/198, all 183 campaigns among them (v212 and v213
+  are the two new jobs).

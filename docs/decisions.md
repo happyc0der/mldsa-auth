@@ -25102,3 +25102,62 @@ Counts: 1002 mutations, 183 campaigns, 1057 anchors; 916 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636, F644, F872, F892, F900, F901, F902, F903, F904, F908,
 F910, F911 and F913 open); spec v1.136, 196 errata; 70 tests.
+
+## V4-383: V4-378 to V4-382 on the runners
+
+Records only. No file outside `docs/` changes.
+
+**CI 50323630608 on `abd0325` (V4-382): 16 of 16.** The first green CI run
+of V4-378 to V4-382. Both rehearsals pass, and step 21 was read in both
+job logs, not taken from the summary line: the harness's account is
+enrolled and its device revoked, the recovery code is issued, the digest
+is printed, `enroll-device --expect-fp` answers `OK fp=`, the new device
+logs in, the revoked one is refused, and the two fingerprints agree. 22
+steps PASS and 2 SKIP (17 and 18) on each Ubuntu.
+
+**Nightly 50326432693 on `abd0325`: 198 of 198**, in 2 h 22 min. V4-377's
+was 196; the two more are the campaigns these steps added, v212 (V4-379)
+and v213 (V4-380). It is the first nightly on any of V4-378 to V4-382.
+
+- All 183 campaign jobs: 182 on Linux, v35 on macOS.
+- v213, 31 of 31 killed by name, residue none, the clean suite passing
+  before and after. v212, 13 of 13.
+- The mutants V4-380 had to argue for in the container, on a runner:
+  v94 JC4 killed by name (it survived until the prompt test's reports
+  named their writer); v157 EA1 killed by name (in the container it is
+  not, as root, and was shown by hand as `nobody`); v211 SL5 killed by
+  name; v56 MB16, MB18 and MB19 killed by name.
+- The twelve fuzz targets, 600 s each.
+- ProVerif: "base proves, resilience holds, every control fails".
+  `formal/` is as it was at V4-377, and what V4-379 changed in
+  `handshake.c` is the peer-identity accessor and three zeroings on
+  failure, no message: the same result on the same model.
+
+F916's row said "no runner has run it yet", and REPRODUCE said the same of
+V4-382. Both now cite the run. REPRODUCE's nightly line cites 50326432693
+beside V4-377's.
+
+What these runs do not change. The open findings are the same: the 28 in
+the count below, five of them Medium (F273, F309, F892, F910, F911), and
+the four older rows on the front page (F5, F15, F17, F91). The owner's
+decisions are still the owner's: the handshake signature's context (F892,
+remedy 3), the limiter (F910, F911), the device command line step, the
+passphrase policy, the liboqs bump. Nothing was measured for timing
+(F17). No reviewer outside this project has read the cryptography.
+
+**F91, re-checked.** The front page said liboqs 0.17.0 "is not yet
+released". It was released on 2026-12-09; the upstream tag is commit
+`53cad90`, read again today. The front page and F91's row now say so. The
+bump itself is not made: it replaces the pinned commit of the library
+under every signature and key agreement, and that is the owner's to
+order. A trial against 0.17.0 passed the Debug suite earlier in this
+session and was not committed.
+
+Not run for this step: nothing was owed. No source, test, tool, workflow
+or specification file changes, so no tree was rebuilt and no campaign
+run; the four record gates and `git diff --check` were.
+
+Counts: 1002 mutations, 183 campaigns, 1057 anchors; 916 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636, F644, F872, F892, F900, F901, F902, F903, F904, F908,
+F910, F911 and F913 open); spec v1.136, 196 errata; 70 tests.
