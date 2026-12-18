@@ -25024,3 +25024,81 @@ Counts: 1002 mutations, 183 campaigns, 1057 anchors; 915 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636, F644, F872, F892, F900, F901, F902, F903, F904, F908,
 F910, F911 and F913 open); spec v1.136, 196 errata; 70 tests.
+
+## V4-382: step 21's user, made by the harness (F916)
+
+**V4-381 on GitHub's runners**: CI 50189833014 on `cb2a165`, 14 of 16, the
+same fourteen as before. The two rehearsals failed again, at step 21 again,
+on the same command with the same refusal: `recovery-issue: refused:
+invalid`. V4-381 did not fix F915 on a runner.
+
+**F916 (Low).** V4-381 put `browser-user` where step 21 says USER, as "the
+account the browser signs up in step 16's check". That check goes on to
+restore a backup taken before the sign-up, and the harness itself expects
+`browser-user-before=1 after-restore=0` of it. By step 21 the host has one
+account, the operator `you`. The log of the first failed run printed both
+facts, and V4-381 was written without reading that part of it: its
+simulation enrolled a `browser-user` by hand, "as steps 11, 16 and 20
+leave them", and so passed on a host no runner has.
+
+What `tools/rehearse_runbook.py` does now. USER is `returning-user`, an
+account the harness makes before the step: role `user`, one device, and
+that device revoked with the command the step gives in its text
+(`revoke-device --handle HANDLE --reason lost-laptop`). That is the user
+the step's two routes are written for, "a user whose only device is the
+one revoked". The step's own blocks then run as written for that user: a
+recovery code is issued, the second key's `.pub` file is digested, and
+`enroll-device --expect-fp` enrols it. Nine things are expected: the
+harness's two commands answered; a login; the code; the digest; the
+daemon's `OK fp=`; the new device logs in; the revoked one is still
+refused; the two fingerprints agree. The harness's own enrolment prints
+under a prefix, so the `OK fp=` expected of the step can only come from
+the runbook's block. The runbook's text is not changed.
+
+F915's row keeps "FIXED in V4-381" as what was said, with a sentence after
+it that it did not hold. REPRODUCE cited run 50184271714 as "fixed in
+V4-381"; it now cites both runs and says which step fixed what.
+
+Checks. The simulation was rebuilt from the runner's log, not from the
+runbook: a daemon started by hand, the operator `you` enrolled, its key
+rotated, the old key refused, the user disabled, the login refused, and
+nothing else, which is what `list-users` printed on the runner before
+step 21. `sudo` dropped, the socket path and the port replaced, three
+`/tmp` files moved; nothing else differs from the script the harness
+builds, and the script is built by the harness's own tables and functions.
+
+- **Control.** V4-381's script, rendered the same way from `cb2a165`,
+  against that state: exit 1, `recovery-issue: refused: invalid`, and the
+  same six expectations missing that the runner reported. The simulation
+  now fails where the runner failed.
+- V4-382's script against the same state: exit 0, and all nine
+  expectations hold on its output, read by the harness's own table.
+  Afterwards `list-users` shows `you` active and `returning-user`, and
+  `list-devices` shows that user's first device revoked and second active.
+- What steps 22 to 24 run and expect was read for anything that counts
+  users, devices or audit entries. Nothing does: the audit checks are
+  `\d+ entries`, and the rest are about the daemon, the key file and the
+  operator's own login.
+- Refused logins since the daemon's last restart, which is the restore at
+  the end of step 16's check: three by the end of step 21 (the old key,
+  the disabled user, the revoked device), so at most three tokens of a
+  burst of ten. The simulation ran under the example's `rate_per_min = 5`
+  and `rate_burst = 10`, with the same three refusals before and during
+  the step.
+- `--check-substitutions`: 20 substitutions, PASS. `runbook_gate` passes.
+  No committed mutant is in the file this step changes, so none was owed.
+  No source file changed; the Debug suite was run, the other four trees
+  were not.
+
+**Not run here**: the rehearsal. The container has no systemd, and that
+has not changed. V4-381 said the same and was wrong about the step; what
+is different this time is the control above, not the kind of evidence.
+**Recorded, not changed** (F916's row): a simulation of one step is as
+good as its picture of what the earlier steps leave.
+
+No specification text changed. No campaign.
+
+Counts: 1002 mutations, 183 campaigns, 1057 anchors; 916 findings (F148,
+F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636, F644, F872, F892, F900, F901, F902, F903, F904, F908,
+F910, F911 and F913 open); spec v1.136, 196 errata; 70 tests.
