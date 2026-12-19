@@ -40,6 +40,7 @@ RESTPID=""
 LOCKPID=""
 RU=""
 cleanup() {
+    set +e
     if [ -n "$DPID" ]; then kill "$DPID" 2>/dev/null || true; fi
     if [ -n "$UPID" ]; then kill "$UPID" 2>/dev/null || true; fi
     # A check that fails while one of these is up used to leave it running
@@ -50,7 +51,7 @@ cleanup() {
     # would otherwise keep this test's output pipe open for two minutes.
     for p in "$SUPID" "$RESTPID" "$LOCKPID"; do
         [ -n "$p" ] || continue
-        [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$$" ] && kill "$p" 2>/dev/null
+        [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$$" ] && kill "$p" 2>/dev/null || true
     done
     # V4-369 (F809): the two late-ROTATE legs stop their daemon (SIGSTOP)
     # from Python. Killed while it was stopped, Python's own clean-up never
@@ -2605,12 +2606,16 @@ fi
 # sees. Under a UBSan build UB now aborts the process (V4-14c), which some leg
 # would notice -- but a report in a log nobody reads is how F94 went unseen,
 # so every log this run wrote is searched for one, ASan's included.
-for f in "$TMP"/*.log "$TMP"/*.err; do
-    [ -f "$f" ] || continue
-    if grep -qE 'runtime error:|ERROR: AddressSanitizer|ERROR: LeakSanitizer' "$f"; then
-        fail "a sanitizer report is in $f"
+scan_sanitizer_logs() {
+    # ARH-02: scan logs recursively under $TMP so child legs writing into
+    # subdirectories and lines 2615..end are covered too.
+    _san_hit=$(find "$TMP" -type f \( -name '*.log' -o -name '*.err' \) \
+        -exec grep -lE 'runtime error:|ERROR: AddressSanitizer|ERROR: LeakSanitizer' {} + 2>/dev/null | head -n 1)
+    if [ -n "$_san_hit" ]; then
+        fail "a sanitizer report is in $_san_hit"
     fi
-done
+}
+scan_sanitizer_logs
 echo "PASS: E2E: no sanitizer report in any daemon or client log"
 
 # --------------------------------------------------------- secret scan
@@ -4165,6 +4170,7 @@ try:
     r4b, e4b = run(args("login", port))
     print("the login after it: exit", r4b); print(e4b)
     if (r4b != 0 or "completed the interrupted rotation" not in e4b or open(ek, "rb").read() != k4
+            or "nothing records that rotation as one run with --key-leaked" not in e4b
             or os.path.lexists(nxt)):
         print("SWAP: the login after a lost ACK did not complete the rotation with the staged key"); sys.exit(6)
 
@@ -4243,7 +4249,9 @@ try:
             or not strangers_aside(1)):
         print("SWAP: a re-offered .ek.next swapped while the session opened was kept as it was found"); sys.exit(13)
     r9c, e9c = run(args("rotate", port))
-    if r9c != 0 or rotations() != 9 or open(ek, "rb").read() != k9 or os.path.lexists(nxt):
+    if (r9c != 0 or rotations() != 9 or open(ek, "rb").read() != k9 or os.path.lexists(nxt)
+            or "ended no tokens or recovery codes" not in e9c
+            or "the earlier one did not take effect" not in e9c or "may have ended" in e9c):
         print("SWAP: the re-offered key did not rotate afterwards\n" + e9c); sys.exit(13)
 
     # ---- V4-374, the hundred-and-thirteenth review -------------------------
@@ -4337,6 +4345,133 @@ try:
             or "so the new key was never sent; nothing is at" not in e13d or not strangers_aside(0)):
         print("SWAP: a rotate that opened no session and found its staged key gone did not say it was never sent"); sys.exit(16)
 
+    # ---- V4-384 / V4-386: hardened .ek.next.leaked marker (DEC3-18, DEC3-11) -
+    mark = nxt + ".leaked"
+    def last_audit():
+        a = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); a.connect(tmp + "/sw-a.sock")
+        a.sendall(b"AUDIT-TAIL n=1\n"); b = b""
+        a.settimeout(10)
+        try:
+            while True:
+                ch = a.recv(4096)
+                if not ch: break
+                b += ch
+                if (b.startswith(b"ERR ") and b.endswith(b"\n")) or b.endswith(b"\nEND\n"): break
+        except OSError: pass
+        a.close(); return b
+    ls, did = relay(1, 0, lambda: None, up_drop=3)
+    rl, el = run(args("rotate", ls.getsockname()[1]) + ["--key-leaked"]); ls.close()
+    print("rotate --key-leaked whose ROTATE is lost: exit", rl); print(el)
+    if not did.is_set() or rotations() != 11 or rl != 1 or not os.path.isfile(nxt):
+        print("SWAP: the relay did not lose the ROTATE of the --key-leaked rotate"); sys.exit(9)
+    if not os.path.isfile(mark) or (os.stat(mark).st_mode & 0o777) != 0o600:
+        print("SWAP: a --key-leaked rotate that kept its staged key recorded nothing beside it"); sys.exit(19)
+    os.chmod(mark, 0o644)
+    rl_m, el_m = run(args("rotate", port))
+    if rl_m == 0 or rotations() != 11 or "Refusing a plain re-offer" not in el_m:
+        print("SWAP: plain re-offer accepted a group/world-readable .leaked marker\n" + el_m); sys.exit(26)
+    os.chmod(mark, 0o600)
+    mark_real = mark + ".real"
+    os.rename(mark, mark_real)
+    os.symlink(mark_real, mark)
+    rl_s, el_s = run(args("rotate", port))
+    if rl_s == 0 or rotations() != 11 or not os.path.islink(mark) or "Refusing a plain re-offer" not in el_s:
+        print("SWAP: plain re-offer followed a symlinked regular-file .leaked marker\n" + el_s); sys.exit(25)
+    os.unlink(mark)
+    os.rename(mark_real, mark)
+    rl2, el2 = run(args("rotate", port))
+    print("the plain retry: exit", rl2); print(el2); la = last_audit(); print(la)
+    if rl2 != 0 or rotations() != 12 or os.path.lexists(nxt):
+        print("SWAP: the retry of the --key-leaked rotate did not rotate\n" + el2); sys.exit(9)
+    if (b"tokens-dropped" not in la or "so this one asks the daemon for the same" not in el2
+            or "--key-leaked: the daemon was asked to end" not in el2 or "are still valid" in el2
+            or os.path.lexists(mark)):
+        print("SWAP: the plain retry of a --key-leaked rotate offered the staged key without the request"); sys.exit(19)
+    ls, did = relay(1, 3, lambda: None, drop=True)
+    rl3, el3 = run(args("rotate", ls.getsockname()[1]) + ["--key-leaked"]); ls.close()
+    print("rotate --key-leaked whose ACK is lost: exit", rl3); print(el3)
+    if not did.is_set() or rotations() != 13 or rl3 != 1 or "no reply" not in el3 or not os.path.isfile(mark):
+        print("SWAP: the relay never dropped the ACK of the --key-leaked rotate, or nothing was recorded"); sys.exit(9)
+    rl4, el4 = run(args("login", port))
+    print("the login that completes it: exit", rl4); print(el4)
+    if (rl4 != 0 or os.path.lexists(nxt) or os.path.lexists(mark)
+            or "that rotation was run with --key-leaked: the daemon was asked to end" not in el4):
+        print("SWAP: a login that completed a --key-leaked rotation did not say it was one"); sys.exit(20)
+    ls, did = relay(1, 3, lambda: None, drop=True)
+    rl3b, el3b = run(args("rotate", ls.getsockname()[1]) + ["--key-leaked"]); ls.close()
+    la3b = last_audit()
+    if not did.is_set() or rotations() != 14 or rl3b != 1 or "no reply" not in el3b or not os.path.isfile(mark) or b"tokens-dropped" not in la3b:
+        print("SWAP: the relay never dropped the ACK of the second --key-leaked rotate\n" + el3b); sys.exit(9)
+    rl4b, el4b = run(args("rotate", port)); la = last_audit()
+    print("the plain rotate that completes it and rotates: exit", rl4b); print(el4b); print(la)
+    if rl4b != 0 or rotations() != 15 or os.path.lexists(nxt) or os.path.lexists(mark) or b"tokens-kept" not in la:
+        print("SWAP: the rotate after a --key-leaked rotation's lost ACK did not complete it and rotate"); sys.exit(9)
+    if ("that rotation was run with --key-leaked: the daemon was asked to end" not in el4b
+            or "An earlier rotation was finished first: what that one ended is said above" not in el4b
+            or "are still valid" in el4b):
+        print("SWAP: a rotate that completed a --key-leaked rotation first said the wrong thing of it"); sys.exit(23)
+    ls, did = relay(1, 0, lambda: None, up_drop=3)
+    rl5, el5 = run(args("rotate", ls.getsockname()[1])); ls.close()
+    if not did.is_set() or rotations() != 15 or rl5 != 1 or not os.path.isfile(nxt) or os.path.lexists(mark):
+        print("SWAP: the relay did not lose the ROTATE of the plain rotate, or it left a record\n" + el5); sys.exit(9)
+    rl6, el6 = run(args("rotate", port) + ["--key-leaked"]); la = last_audit()
+    print("the retry with --key-leaked: exit", rl6); print(el6); print(la)
+    if (rl6 != 0 or rotations() != 16 or b"tokens-dropped" not in la or os.path.lexists(mark)
+            or os.path.lexists(nxt)
+            or "--key-leaked: the daemon was asked to end" not in el6):
+        print("SWAP: a re-offer run with --key-leaked did not carry the request"); sys.exit(19)
+    ls, did = relay(1, 1, lambda: None, drop=True)
+    rl7, el7 = run(args("rotate", ls.getsockname()[1]) + ["--key-leaked"]); ls.close()
+    if not did.is_set() or rl7 == 0 or os.path.lexists(nxt):
+        print("SWAP: the unsent --key-leaked rotate's session was not cut\n" + el7); sys.exit(9)
+    if os.path.lexists(mark):
+        print("SWAP: a --key-leaked rotate that removed its unsent key left its record behind"); sys.exit(21)
+    rl8, el8 = run(args("rotate", port)); la = last_audit()
+    if rl8 != 0 or rotations() != 17 or b"tokens-kept" not in la or "are still valid" not in el8:
+        print("SWAP: a plain rotate after all that was not a plain one\n" + el8); sys.exit(21)
+    ls, did = relay(1, 0, lambda: None, up_drop=3)
+    rl9, el9 = run(args("rotate", ls.getsockname()[1])); ls.close()
+    if not did.is_set() or rotations() != 17 or rl9 != 1 or not os.path.isfile(nxt) or os.path.lexists(mark):
+        print("SWAP: the relay did not lose the ROTATE of the last plain rotate\n" + el9); sys.exit(9)
+    put(mark, b"0" * 64 + b" first\n")
+    rl10, el10 = run(args("rotate", port)); la = last_audit()
+    print("a plain retry beside another key's record: exit", rl10); print(el10); print(la)
+    if rl10 != 0 or rotations() != 18:
+        print("SWAP: the plain retry beside another key's record did not rotate"); sys.exit(9)
+    if (b"tokens-kept" not in la or "the earlier one did not take effect" not in el10
+            or "asks the daemon for the same" in el10 or os.path.lexists(mark)):
+        print("SWAP: a record of another staged key was taken for this one's"); sys.exit(22)
+    # DEC3-11: mark == 2 ('late') — plain rotate up_drop=3, then rotate --key-leaked
+    # with ACK dropped, then login verifying 'offered a second time' and marker removal.
+    ls, did = relay(1, 0, lambda: None, up_drop=3)
+    rla, ela = run(args("rotate", ls.getsockname()[1])); ls.close()
+    if not did.is_set() or rotations() != 18 or rla != 1 or not os.path.isfile(nxt) or os.path.lexists(mark):
+        print("SWAP: late setup plain rotate failed\n" + ela); sys.exit(9)
+    ls, did = relay(REOFFER_CONN, 3, lambda: None, drop=True)
+    rlb, elb = run(args("rotate", ls.getsockname()[1]) + ["--key-leaked"]); ls.close()
+    if (not did.is_set() or rotations() != 19 or rlb != 1 or not os.path.isfile(mark)
+            or (os.stat(mark).st_mode & 0o777) != 0o600 or b"tokens-dropped" not in last_audit()):
+        print("SWAP: late setup --key-leaked re-offer ACK drop failed\n" + elb); sys.exit(9)
+    rlc, elc = run(args("login", port))
+    print("login completing late --key-leaked re-offer: exit", rlc); print(elc)
+    if (rlc != 0 or os.path.lexists(nxt) or os.path.lexists(mark)
+            or "offered a second time" not in elc):
+        print("SWAP: mark==2 login did not warn 'offered a second time' and clear the marker"); sys.exit(24)
+    # mark < 0 (symlinked marker): plain re-offer must refuse fail-closed and keep symlink.
+    ls, did = relay(1, 0, lambda: None, up_drop=3)
+    rsa, esa = run(args("rotate", ls.getsockname()[1])); ls.close()
+    if not did.is_set() or rotations() != 19 or rsa != 1 or not os.path.isfile(nxt):
+        print("SWAP: symlink-marker setup failed\n" + esa); sys.exit(9)
+    os.symlink("/dev/null", mark)
+    rsb, esb = run(args("rotate", port))
+    print("plain re-offer with symlinked .leaked marker: exit", rsb); print(esb)
+    if rsb == 0 or rotations() != 19 or not os.path.islink(mark) or "Refusing a plain re-offer" not in esb:
+        print("SWAP: plain re-offer did not fail closed on a symlinked .leaked marker"); sys.exit(25)
+    os.unlink(mark)
+    rsc, esc = run(args("rotate", port))
+    if rsc != 0 or rotations() != 20 or os.path.lexists(nxt):
+        print("SWAP: plain re-offer after removing symlinked marker failed\n" + esc); sys.exit(9)
+
     # 14. (F848) LAST, because it ends with the device locked out, as it
     # must: rotate, ACK held while .ek.next is swapped for an unreadable file
     # and the directory is made unwritable. Nothing can be put anywhere. The
@@ -4346,7 +4481,7 @@ try:
         r14, e14 = run(args("rotate", ls.getsockname()[1])); ls.close()
         os.chmod(tmp + "/swdev", 0o700)
         print("rotate with .ek.next unreadable and the directory unwritable: exit", r14); print(e14)
-        if not did.is_set() or rotations() != 12:
+        if not did.is_set() or rotations() != 21:
             print("SWAP: the relay never held the fourteenth ACK, or the daemon did not rotate"); sys.exit(9)
         if (r14 == 0 or "is NOT known to hold the new key (see above)" not in e14
                 or "is KEPT and holds the new key" in e14 or "could not be written again" not in e14):
@@ -4371,7 +4506,7 @@ try:
                         "--server-id", "authd", "--server-pub", tmp + "/d/server.pub", "--port", str(ls.getsockname()[1])])
         ls.close(); os.chmod(tmp + "/swdev2", 0o700)
         print("rotate, ACK lost, .ek.next unreadable and the directory unwritable: exit", r15); print(e15)
-        if not did.is_set() or rotations() != 13:
+        if not did.is_set() or rotations() != 22:
             print("SWAP: the relay never dropped the fifteenth ACK, or the daemon did not rotate"); sys.exit(9)
         if (r15 == 0 or "no reply" not in e15 or "is NOT known to hold the staged key (see above)" not in e15
                 or "is KEPT so the next run can resolve it" in e15):
@@ -4398,13 +4533,13 @@ try:
                     "--server-id", "authd", "--server-pub", tmp + "/d/server.pub", "--port", str(p)]
         ls, did = relay(1, 3, lambda: None, drop=True)
         r16a, e16a = run(args3(ls.getsockname()[1])); ls.close()
-        if not did.is_set() or rotations() != 14 or not os.path.isfile(nxt3):
+        if not did.is_set() or rotations() != 23 or not os.path.isfile(nxt3):
             print("SWAP: the third device's interrupted rotation could not be made\n" + e16a); sys.exit(9)
         ls, did = relay(2, 2, both(lambda: put_unreadable(nxt3), lambda: os.chmod(tmp + "/swdev3", 0o500)))
         r16, e16 = run(args3(ls.getsockname()[1])); ls.close()
         os.chmod(tmp + "/swdev3", 0o700)
         print("rotate over an interrupted rotation, .ek.next unreadable and the directory unwritable: exit", r16); print(e16)
-        if not did.is_set() or rotations() != 14:
+        if not did.is_set() or rotations() != 23:
             print("SWAP: the relay never held the sixteenth probe's login code, or the daemon rotated"); sys.exit(9)
         if (r16 == 0 or "not rotating" not in e16 or "is NOT known to hold the live key" not in e16
                 or "The key this run opened is the live one" not in e16      # V4-376: which wording, too
@@ -4448,10 +4583,19 @@ case "$SW" in
 16) cat "$TMP/sw.txt"; fail "a rotate that never sent its key removed what was at .ek.next without comparing it (F849)" ;;
 17) cat "$TMP/sw.txt"; fail "a staged key that could not be put back was said to be kept and to hold the new key (F848)" ;;
 18) cat "$TMP/sw.txt"; fail "a rotate said .ek.next holds the LIVE key after saying it was not known to (F853)" ;;
+19) cat "$TMP/sw.txt"; fail "the retry of a --key-leaked rotate that got no reply offered its key without the request (V4-384)" ;;
+20) cat "$TMP/sw.txt"; fail "a login that completed a --key-leaked rotation did not say that it was one (V4-384)" ;;
+21) cat "$TMP/sw.txt"; fail "a --key-leaked rotate that never sent its key left its record beside nothing (V4-384)" ;;
+22) cat "$TMP/sw.txt"; fail "the record of another staged key's --key-leaked was taken for this one's (V4-384)" ;;
+23) cat "$TMP/sw.txt"; fail "a rotate that first completed a --key-leaked rotation did not say what that one ended (V4-384)" ;;
+24) cat "$TMP/sw.txt"; fail "a login completing a late --key-leaked re-offer did not warn 'offered a second time' and clear the marker (DEC3-11)" ;;
+25) cat "$TMP/sw.txt"; fail "a plain re-offer did not fail closed on a symlinked .ek.next.leaked marker (V4-384)" ;;
+26) cat "$TMP/sw.txt"; fail "a plain re-offer did not fail closed on a group/world-accessible .ek.next.leaked marker (V4-384)" ;;
 *) cat "$TMP/sw.txt"; fail "the swapped-.ek.next test could not be made (exit $SW): this says nothing about F817" ;;
 esac
 echo "PASS: E2E: a .ek.next swapped while the daemon is asked is not renamed over .ek, by login or by rotate, and the client says so (F817)"
 echo "PASS: E2E: and the key the daemon accepted is written to .ek, what was swapped in is moved aside, and the next login works (F823, F833)"
+echo "PASS: E2E: a --key-leaked rotate persists .ek.next.leaked (mark 1/2/symlink refusal), retry keeps the flag, and unsent cleans it up (V4-384, DEC3-11)"
 echo "PASS: E2E: a .ek.next that only became readable is the same key and is removed; with the ACK lost, .ek.next is the staged key again and the next login completes the rotation (F830, F832)"
 if grep -q '^SWAP-SKIP-UNREADABLE$' "$TMP/sw.txt"; then
     # V4-378 (F879): for a user who can read a file with no permissions the
@@ -4545,6 +4689,7 @@ try:
     x0 = site(f"EXCHANGE code={codehex(c0)} state=") if r == 0 else ""
     tok = field(x0, "token")
     r1, c1, e1 = cli("login", hA, ekA)
+    t_c1 = time.monotonic()
     codes = (field(site(f"RECOVERY-ISSUE user={bob} count=3"), "codes") or "").split(",")
     if r != 0 or r1 != 0 or not tok or len(codes) != 3 or not site(f"VERIFY token={tok}").startswith("OK"):
         print("LEAK: could not log in, exchange and mint codes before the rotation\n" + e + e1 + x0); sys.exit(9)
@@ -4561,6 +4706,8 @@ try:
     rl, _, el = cli("rotate", hA, ekA, "--key-leaked")
     print("rotate --key-leaked: exit", rl); print(el)
     v = site(f"VERIFY token={tok}")
+    if time.monotonic() - t_c1 > 45:
+        print("LEAK: login code c1 exceeded 45 s before EXCHANGE check (DEC3-17)"); sys.exit(9)
     x1 = site(f"EXCHANGE code={codehex(c1)} state=")
     u = site(f"RECOVERY-USE user={bob} code={codes[0]}")
     print("after it: VERIFY", v.split()[0:2], "EXCHANGE", x1.split()[0:2], "RECOVERY-USE", u.split()[0:2])
@@ -4618,6 +4765,17 @@ try:
     print("enroll-device for an operator: exit", rd); print(od)
     if ro != 0 or rd != 1 or "role-mismatch" not in od:
         print("LEAK: enroll-device enrolled a device for an operator, or did not say role-mismatch"); sys.exit(2)
+    # DEC3-05: enroll-device typo guard (--create required for brand-new user).
+    hT, ekT, pubT, pkT = keygen("lkT")
+    rt_no, ot_no = adm("enroll-device", "--user", "Bob", "--handle", hT, "--pub", pubT)
+    lu = adm("list-users")[1]
+    rt_ok, ot_ok = adm("enroll-device", "--user", "Bob", "--handle", hT, "--pub", pubT, "--create")
+    print("enroll-device typo Bob: exit", rt_no, "; with --create: exit", rt_ok)
+    if (rt_no != 1 or "no user 'Bob' has a device" not in ot_no or "--create" not in ot_no
+            or ("user=" + b"Bob".hex() + " ") in lu):
+        print("LEAK: enroll-device created typo user 'Bob' without --create\n" + ot_no + lu); sys.exit(5)
+    if rt_ok != 0 or "OK fp=" not in ot_ok:
+        print("LEAK: enroll-device --create did not enrol 'Bob'\n" + ot_ok); sys.exit(5)
 
     # ---- 3. the way back when the lost device was a browser (V4-380, F894) -
     # A browser has no .pub file to send, so enroll-device is no use to it.
@@ -4666,10 +4824,12 @@ case "$LK" in
 2) cat "$TMP/lk.txt"; fail "authd_admin enroll-device did not give a user whose device was revoked a way back, or enrolled an operator's (F870)" ;;
 3) cat "$TMP/lk.txt"; fail "authd_admin recovery-issue did not give a user whose lost device was a browser a code that recovers them, or an operator theirs (F894)" ;;
 4) cat "$TMP/lk.txt"; fail "enroll-device did not hold the key to the fingerprint its owner gave, or the fingerprint is not SHA-256 of the .pub file's last 1952 bytes (F897)" ;;
+5) cat "$TMP/lk.txt"; fail "enroll-device did not guard a typo user without --create or failed with --create (DEC3-05)" ;;
 *) cat "$TMP/lk.txt"; fail "the leaked-key test could not be made (exit $LK): this says nothing about F868" ;;
 esac
 echo "PASS: E2E: rotate --key-leaked ends the old key's token, its unexchanged login code and the user's recovery codes; a plain rotation ends none and says so (F868)"
 echo "PASS: E2E: after disable, revoke and enable, authd_admin enroll-device gives the user a device that logs in; an operator's is refused (F870)"
+echo "PASS: E2E: enroll-device refuses a typo user without --create and creates it with --create (DEC3-05)"
 echo "PASS: E2E: authd_admin recovery-issue mints a code that recovers a user through the site's recovery commands, and an operator's codes, which the site cannot (F894)"
 echo "PASS: E2E: enroll-device stops at a fingerprint that is not the key's and enrols with the one its owner computes from the .pub file; the daemon's fp= is the same value (F897)"
 
@@ -4679,4 +4839,6 @@ scan_device_pass
 scan_server_pass > "$TMP/scan-end.out" 2>&1 || { cat "$TMP/scan-end.out"; fail "at the very end, the server key's passphrase scan failed (F827)"; }
 echo "PASS: E2E: at the very end, neither passphrase appears in any file under the work directory (F827)"
 
+scan_sanitizer_logs
+echo "PASS: E2E: at the very end, no sanitizer report in any log under the work directory (ARH-02)"
 echo "All checks passed"

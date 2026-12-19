@@ -1,0 +1,11 @@
+RL1|^test_authd_ws$|p48: the 9th /64 in the same /48 is refused DENY_CONNS
+RL2|^test_authd_ws$|hrefund: the 33rd refund for that handle within 10 s is capped
+RL3|^test_authd_ws$|sweep: expired idle entries were returned to key_len == 0 (O(1) lookup restored)
+EV1|^test_authd_evloop$|tcpcap: 3rd+ TCP refused while WS listener still accepts (B-04)
+EV2|^test_authd_evloop$|tcpcap: accept-refused-no-slot throttled to 1/s (2 lines for 1000,1500,2000 ms) (B-07)
+EV3|^test_authd_evloop$|due: accept_retry_ms bounds evloop_wait_ms (B-10)
+CK1|^test_authd_evloop$|wall clock: backward or zero monotonic clock returns last good unix time without underflow (B-09)
+WN1|^test_authd_ws$|v385 warn: refused-no-client-address throttles to 1/s while counting all 5 (B-07)
+WN2|^test_authd_ws$|v385 warn: refused-rate-limited throttles to 1/s while counting all 5 (B-07)
+WN3|^test_authd_ws$|v385 warn: server-hello-failed ledger-full throttles to 1/s while counting all 4 (B-07)
+AC1|^test_authd_cli$|v385 admin: --check-config warns when rate_global_per_sec * handshake_timeout_ms exceeds max_slots (F910)

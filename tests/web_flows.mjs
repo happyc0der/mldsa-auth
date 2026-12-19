@@ -1274,17 +1274,53 @@ try {
     const kek = argon2Sync('argon2id', { message: Buffer.from(pass), nonce: salt, parallelism: 1,
                                          tagLength: 32, memory: mem / 1024, passes: ops });
     const dir = mkdtempSync(join(tmpdir(), 'mldsa-residue-'));
-    const scan = (tag) => {
+    const scan = (tag, buf = client.M.HEAPU8, wantKek = kek) => {
       const f = join(dir, `${tag}.bin`);
-      writeFileSync(f, client.M.HEAPU8);
+      writeFileSync(f, buf);
       const py = spawnSync('python3', ['-I', '-c', `
 import hashlib, sys
 kek = bytes.fromhex(sys.argv[1]); h = open(sys.argv[2], 'rb').read(); pre = (32).to_bytes(4, 'little')
-print(sum(1 for o in range(0, len(h) - 1024, 64) if hashlib.blake2b(pre + h[o:o + 1024], digest_size=32).digest() == kek))
-`, kek.toString('hex'), f], { encoding: 'utf8' });
+Z = b'\\x00' * 1024; mv = memoryview(h); n = len(h); limit = n - 1024 + 1
+if limit <= 0:
+    print(0); raise SystemExit(0)
+z_hit = (hashlib.blake2b(pre + Z, digest_size=32).digest() == kek)
+nz = [mv[i:i + 1024] != Z for i in range(0, n, 1024)]
+hits = 0
+for i in range(len(nz)):
+    s = i * 1024
+    if s >= limit:
+        break
+    e = min(s + 1024, limit)
+    if nz[i] or (i + 1 < len(nz) and nz[i + 1]):
+        for o in range(s, e, 8):
+            if hashlib.blake2b(pre + mv[o:o + 1024], digest_size=32).digest() == kek:
+                hits += 1
+    elif z_hit:
+        hits += len(range(s, e, 8))
+print(hits)
+`, wantKek.toString('hex'), f], { encoding: 'utf8' });
       rmSync(f, { force: true });
-      return py.status === 0 ? Number(py.stdout.trim()) : `python3 failed: ${py.stderr}`;
+      if (py.status !== 0) { return `python3 failed: ${py.stderr}`; }
+      const out = (py.stdout || '').trim();
+      return /^\d+$/.test(out) ? Number(out) : `unexpected python3 stdout: ${JSON.stringify(out)}`;
     };
+    // ARH-06: positive canary through scan() itself — two matching 1024-byte
+    // non-periodic blocks, one at offset 8 and one at offset 1032 crossing chunk
+    // boundaries, plus an all-zero control.
+    const canaryBuf = new Uint8Array(4096);
+    const blk = new Uint8Array(1024);
+    for (let i = 0; i < 1024; i++) { blk[i] = i === 0 ? 0xff : (i & 0x7f); }
+    canaryBuf.set(blk, 8);
+    canaryBuf.set(blk, 1032);
+    const cKekPy = spawnSync('python3', ['-I', '-c', `
+import hashlib, sys
+print(hashlib.blake2b((32).to_bytes(4, 'little') + bytes.fromhex(sys.argv[1]), digest_size=32).hexdigest())
+`, Buffer.from(blk).toString('hex')], { encoding: 'utf8' });
+    const cKek = cKekPy.status === 0 ? Buffer.from(cKekPy.stdout.trim(), 'hex') : Buffer.alloc(32);
+    const canaryHits = scan('canary', canaryBuf, cKek);
+    const zeroHits = scan('zero', new Uint8Array(4096), cKek);
+    check(cKekPy.status === 0 && canaryHits === 2 && zeroHits === 0,
+          `argon2 residue: positive canary detects 2 matching blocks at 8-byte step (${canaryHits}, zero ${zeroHits}) (ARH-06)`);
     const afterSeal = scan('seal');
     const s = await client.login({ url: `ws://127.0.0.1:9/authd/v1`, serverId: info.server_id, serverPub,
                                    handle: id.handle, passphrase: pass, envelope: env, timeoutMs: 200 })
@@ -1292,7 +1328,7 @@ print(sum(1 for o in range(0, len(h) - 1024, 64) if hashlib.blake2b(pre + h[o:o 
     const afterOpen = scan('open');
     rmSync(dir, { recursive: true, force: true });
     kek.fill(0);
-    check(afterSeal === 0 && afterOpen === 0,
+    check(afterSeal === 0 && afterOpen === 0 && /connect|WebSocket error|closed|timed?\s*out|unreachable|network|refused|fetch|ECONN/i.test(s),
           `argon2 residue: no block of the module's heap gives the envelope key, after a seal (${afterSeal}) or an unlock (${afterOpen}; ${s}) (F531)`); }
 } catch (e) {
   check(false, `unexpected: ${e.stack || e}`);

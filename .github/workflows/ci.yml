@@ -124,14 +124,22 @@ jobs:
       # where CMake found it, and authd_e2e skips its site legs without it.
       - name: Standing rule 3 + suite
         run: |
+          set -o pipefail
           ctest --test-dir "$BUILD_DIR" -N -R '^backend_symbols$' | grep -q 'Total Tests: 1' || \
             { echo "::error::backend_symbols is not registered"; exit 1; }
           ctest --test-dir "$BUILD_DIR" -N -R '^site_node_handler$' | grep -q 'Total Tests: 1' || \
             { echo "::error::site_node_handler is not registered: no node on this runner, so the handler test and the node legs of authd_e2e would not run"; exit 1; }
-          tools/check_build_current.sh "$BUILD_DIR" && ctest --test-dir "$BUILD_DIR" --output-on-failure
+          ctest --test-dir "$BUILD_DIR" -N -R '^consumer_cxx$' | grep -q 'Total Tests: 1' || \
+            { echo "::error::consumer_cxx is not registered"; exit 1; }
+          tools/check_build_current.sh "$BUILD_DIR" && ctest --test-dir "$BUILD_DIR" --output-on-failure | tee ctest.log
+          if grep -qE 'consumer_cxx.*(Skipped|\*\*\*Skipped)' ctest.log; then
+            echo "::error::consumer_cxx skipped on CI"; exit 1
+          fi
 
       - name: Environment block (records the CPU these results came from)
-        run: ./"$BUILD_DIR"/bench/bench_primitives --smoke | sed -n '/^mldsa-auth bench/,/^  mode /p'
+        run: |
+          set -o pipefail
+          ./"$BUILD_DIR"/bench/bench_primitives --smoke | sed -n '/^mldsa-auth bench/,/^  mode /p'
 
   # The two gates that check the SPECIFICATION against the tree. Neither needs
   # a build, so both cost seconds -- and both belong on a push rather than in
@@ -227,8 +235,9 @@ jobs:
 
       - name: Repository secret scan
         run: |
+          set -o pipefail
           ./build-fuzz/tests/fuzz/fuzz_keys_replay --scan-secret-dirs \
-            tests/fuzz/regressions tests/fuzz/dict | tee scan.log
+            tests/fuzz/regressions tests/fuzz/dict tests/golden docs examples src apps web | tee scan.log
           grep -q " 0 violation" scan.log || { echo "::error::secret scan found violations"; exit 1; }
 
   release:
@@ -273,15 +282,27 @@ jobs:
 
       - name: The install tree is exactly what ships
         run: |
-          find stage -type f | sort | tee installed.txt
-          test "$(wc -l < installed.txt)" -eq 8 || {
-            echo "::error::the install tree is not the eight files that ship"; exit 1; }
+          find stage -type f | LC_ALL=C sort | tee installed.txt
+          cat > expected-installed.txt <<'EOF'
+stage/bin/authd_admin
+stage/bin/authd_client
+stage/bin/mldsa-authd
+stage/share/mldsa-authd/Caddyfile.example
+stage/share/mldsa-authd/authd.conf.example
+stage/share/mldsa-authd/mldsa-authd-audit.service
+stage/share/mldsa-authd/mldsa-authd-audit.timer
+stage/share/mldsa-authd/mldsa-authd.service
+EOF
+          diff -u expected-installed.txt installed.txt || {
+            echo "::error::the install tree is not the exact eight files that ship"; exit 1; }
 
       # THE gate this job exists for. It is meaningful here and much weaker on
       # macOS, where RELRO and BIND_NOW are reported n/a because they are ELF
       # concepts -- so it is required on Linux and nowhere else.
-      - name: Hardening, REQUIRED, on the install tree
-        run: tools/audit/check_hardening.sh "$PWD/stage" --require
+      - name: Hardening, REQUIRED, on the build and install trees
+        run: |
+          tools/audit/check_hardening.sh build-release --require
+          tools/audit/check_hardening.sh "$PWD/stage" --require
 
       - name: One optimized backend, no portable-C
         run: tools/check_backend_symbols.sh build-release
@@ -412,6 +433,7 @@ jobs:
       # not to have skipped. A gate that can pass by not running is not a gate.
       - name: The unit, per systemd's own analysers
         run: |
+          set -o pipefail
           sh tests/deploy_checks.sh 2>&1 | tee unit.log
           grep -q "^SKIP:" unit.log && { echo "::error::the unit gate skipped"; exit 1; }
           grep -q "^PASS: DEPLOY: all checks" unit.log || {
@@ -426,6 +448,7 @@ jobs:
       # silently WEAKEN a pin.
       - name: Build with the network switched off, and prove the cache is checked
         run: |
+          set -o pipefail
           sh tests/offline_build.sh "$RUNNER_TEMP/deps" 2>&1 | tee offline.log
           grep -q "^SKIP:" offline.log && { echo "::error::the offline gate skipped"; exit 1; }
           grep -q "^PASS: OFFLINE: all checks" offline.log || {
@@ -441,6 +464,7 @@ jobs:
       # Two controls on a copy of the tree are part of the script.
       - name: A second project builds against the library (C, C++, a shared object)
         run: |
+          set -o pipefail
           cmake --version | head -1
           c++ --version | head -1
           sh tests/consumer_subproject.sh "$PWD" "$RUNNER_TEMP/deps" 2>&1 | tee consumer.log
@@ -491,6 +515,7 @@ jobs:
         env:
           CADDY_TGZ: ${{ runner.temp }}/caddy/caddy.tgz
         run: |
+          set -o pipefail
           sh tests/caddy_proxy.sh 2>&1 | tee caddy.log
           grep -q "^SKIP:" caddy.log && { echo "::error::the Caddy gate skipped"; exit 1; }
           grep -q "^PASS: CADDY: all checks" caddy.log || {

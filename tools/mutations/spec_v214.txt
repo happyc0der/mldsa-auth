@@ -1,0 +1,15 @@
+LK1|^test_authd_localapi$|v384 rotcodes: an enroll ticket from before a token-dropping rotation is invalidated (F917)
+RC1|^test_authd_conn$|v384 rotate-drop: concurrent session on the rotated handle is closed while the rotating slot stays open
+OV1|^test_sign_ctx$|v384 overlap: mldsa_sign_ctx rejects msg overlapping sig_out without zeroing msg
+OV2|^test_sign_ctx$|v384 overlap: mldsa_sign_ctx rejects ctx overlapping sig_out without zeroing ctx
+OV3|^test_session$|v384 overlap: session_open handles SIZE_MAX rec_len without uintptr_t wrap
+LF1|^test_handshake$|v384 ledger-full: full ledger fails closed before ephemeral keygen, KEM encaps, or signing
+TY1|^test_authd_cli$|v384 admin: enroll-device refuses count=0 without --create
+PC1|^test_passphrase$|v384 control: control bytes (0x00..0x1F, 0x7F) are refused with PP_CONTROL (F903)
+CW1|^test_client_wasm$|v384 F902: rotation seal refuses wrong passphrase without producing an envelope
+LM1|^authd_e2e$|the retry of a --key-leaked rotate that got no reply offered its key without the request (V4-384)
+LM2|^authd_e2e$|a plain re-offer did not fail closed on a symlinked .ek.next.leaked marker (V4-384)
+LM3|^authd_e2e$|the retry of a --key-leaked rotate that got no reply offered its key without the request (V4-384)
+LM4|^authd_e2e$|a login completing a late --key-leaked re-offer did not warn 'offered a second time' and clear the marker (DEC3-11)
+LM5|^authd_e2e$|a plain re-offer did not fail closed on a symlinked .ek.next.leaked marker (V4-384)
+LM6|^authd_e2e$|a plain re-offer did not fail closed on a group/world-accessible .ek.next.leaked marker (V4-384)

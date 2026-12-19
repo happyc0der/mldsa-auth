@@ -2262,13 +2262,13 @@ static void test_leaked_rotation_ends_codes(void)
           "rotcodes: a recovery code from before a token-dropping rotation no longer recovers (F868)");
     snprintf(req, sizeof req, "ENROLL user=%s handle=%s pk=%s via=recovery ticket=%s", uh, hn1, pk1h, t_u1_leak);
     CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "ERR code=ticket-invalid"),
-          "v384 rotcodes: an enroll ticket from before a token-dropping rotation is invalidated (F879)");
+          "v384 rotcodes: an enroll ticket from before a token-dropping rotation is invalidated (F917)");
     snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", u2h, u2c2);
     CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK ticket="),
           "v384 rotcodes: another user's unused recovery code survives U1's token-dropping rotation (ARH-07)");
     snprintf(req, sizeof req, "ENROLL user=%s handle=%s pk=%s via=recovery ticket=%s", u2h, hn2, pk2h, t_u2);
     CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK fp="),
-          "v384 rotcodes: another user's pre-minted enroll ticket survives U1's token-dropping rotation (F888)");
+          "v384 rotcodes: another user's pre-minted enroll ticket survives U1's token-dropping rotation (F917)");
     (void)close(fd);
     mldsa_keypair_free(&kp); mldsa_keypair_free(&kp2); mldsa_keypair_free(&kp3);
     mldsa_keypair_free(&kp_u2); mldsa_keypair_free(&kp_n1); mldsa_keypair_free(&kp_n2); mldsa_keypair_free(&kp_n3);

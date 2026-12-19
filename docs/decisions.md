@@ -25161,3 +25161,74 @@ Counts: 1002 mutations, 183 campaigns, 1057 anchors; 916 findings (F148,
 F156, F273, F288, F309, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636, F644, F872, F892, F900, F901, F902, F903, F904, F908,
 F910, F911 and F913 open); spec v1.136, 196 errata; 70 tests.
+
+## V4-384–V4-386: Wave 1 audit remediation, hardening, and verification gates
+
+Following a 7-auditor fresh-context audit (`wave1_audit.json`, 137 findings
+plus 79 weak checks) over `origin/main` (`85cc949`) and the Dec 3 triage
+diff, remediation landed in three local commits on branch `prod-v384`
+(nothing pushed yet; compile, sanitizer, Docker Linux, and Wave 2 red-team
+verification run next, after the trading-agent ET quiet window ends):
+
+- **V4-384 (`f12107a`):** leaked-key enrollment ticket invalidation
+  (preserving other users' tickets and recovery codes),
+  `authd_app_close_handle_except()`, overflow-free `ranges_overlap()` in
+  `mldsa_wrap.c` and `session.c` (checked before zeroing `sig_out`),
+  replay-ledger capacity check before X25519 keygen / ML-KEM encaps /
+  ML-DSA signing in `create_server_hello`, `keyfile_fsync_parent_dir()`
+  validation and rollback guard, `PP_CONTROL` refusal (F903), hardened
+  `.ek.next.leaked` rotation marker (F918, `DEC3-11`), `enroll-device`
+  typo guard with `--create` (F920, `DEC3-05`), and
+  `ccw_seal_rotation_identity` (F902). Independent diff review caught
+  6 defects, all fixed before committing.
+- **V4-385 (`1570ecc`):** IPv6 `/48` secondary bucket (F910 partial),
+  `ratelimit_refund_for()` per-handle cap of 32 per 10 s (F911 partial),
+  precomputed token steps + `ratelimit_sweep()` with multi-pass cyclic
+  backward-shift erase (`0/5000` random fails in Python model; caught as a
+  High defect by independent diff review after single-pass erase broke
+  full-table probe chains), loopback TCP slot cap when WS listener is
+  registered (F309), 1/s WARN throttles (F913), `accept_retry_ms[]` wakeup
+  in `evloop_wait_ms()`, monotonic-clock regression guard, `authd_log.c`
+  `errno` preservation before `fflush()`, F910 `--check-config` warning,
+  and deployment hardening across `Caddyfile.example`, systemd units
+  (F273), `fetch-deps.sh`, and `RUNBOOK.md`. Independent diff review
+  caught 6 defects, all fixed before committing.
+- **V4-386:** anti-reward-hacking fixes in `check_claim_map.py` (escaped
+  pipe split, 9-cell check, Open-section scoping, stale Open-row failure),
+  `check_hardening.sh` (`BIND_NOW` regex), `consumer_cxx.sh` (`exit 77` /
+  `SKIP_RETURN_CODE 77`), `web_flows.mjs` (exact 1024-byte zero-chunk fast
+  path at 8-byte step with direct canary and stdout regex check),
+  `rehearse_runbook.py` (no wildcard `ALLOW_NONZERO` grep, tightened
+  `POST[19..21]`, `stray_fences`), `ci.yml` (`pipefail`, expanded secret
+  scan dirs, exact 8-path install diff, `build-release` hardening check,
+  non-skipping `consumer_cxx`), and `authd_e2e.sh` (POSIX recursive
+  `scan_sanitizer_logs()`, `cleanup()` `set +e`, `DEC3-05`/`11`/`17`/`18`,
+  `0644` and regular-file symlink marker checks). Added campaigns `v214`
+  (15 mutations) and `v215` (11 mutations) to `nightly.yml` (185 total,
+  under GitHub's 256-job matrix cap). Updated `audit.md` (`F897` pipe
+  escape, `F273`/`F309`/`F902`/`F903`/`F913` fixed, `F910`/`F911` open in
+  part, `F917`–`F925` added), spec errata `197`–`202`, and prose counts.
+
+Owner-level cryptographic and policy notes (recorded, not changed here):
+
+- **F881 (recovery codes and TLS):** recovery codes are bearer secrets
+  sent over HTTPS to the site before reaching `RECOVERY-USE` on the local
+  Unix socket. The daemon's post-quantum layer protects device login and
+  rotation handshakes, not an unencrypted or compromised TLS termination
+  path carrying a recovery code.
+- **SLH-DSA signature size note:** SLH-DSA (FIPS 205) is not adopted as
+  an identity signature alternative here because parameter-set signatures
+  are ~7.8–49.8 KB (versus ML-DSA-65's 3,309 bytes), exceeding current
+  frame/packet sizing and latency budgets; any future switch is an owner
+  protocol-version decision.
+
+Pending (not yet executed at the time of this commit): compilation and
+runtime tests across the 5 macOS build trees, `gcc-16 -O0/-O2 -c`,
+`hand_control.py` mutation kills for `v214`/`v215` and re-anchored/owed
+mutants, offline Docker `mldsa-linux` verification, and Wave 2 red-team
+audit. Results will be appended after Sub-phase 2B/2C complete.
+
+Counts: 1028 mutations, 185 campaigns, 1083 anchors; 925 findings (F148,
+F151, F152, F156, F288, F398, F419, F435, F436, F451, F453, F511, F549,
+F585, F609, F636, F644, F872, F892, F893, F897, F900, F901, F904, F908,
+F910 and F911 open); spec v1.137, 202 errata; 70 tests.

@@ -102,17 +102,52 @@ def open_findings():
     audit = open("docs/v4/audit.md", encoding="utf-8").read()
     page = open("docs/review/README.md", encoding="utf-8").read()
     still = []
+    bad_rows = []
+    def split_row(row):
+        parts, cur, esc = [], [], False
+        for ch in row:
+            if esc:
+                cur.append(ch)
+                esc = False
+            elif ch == "\\":
+                cur.append(ch)
+                esc = True
+            elif ch == "|":
+                parts.append("".join(cur).strip())
+                cur = []
+            else:
+                cur.append(ch)
+        parts.append("".join(cur).strip())
+        return parts
+
     for line in audit.splitlines():
-        cells = [c.strip() for c in line.split("|")]
-        if len(cells) >= 8 and re.fullmatch(r'\*{0,2}F\d+\*{0,2}', cells[1]) and cells[6].startswith("**OPEN"):
+        if not re.match(r'^\| \*{0,2}F\d+\b', line):
+            continue
+        cells = split_row(line)
+        if len(cells) != 9:
+            bad_rows.append("%s (%d cells, expected 9)" % (cells[1].strip("*"), len(cells)))
+            continue
+        if re.search(r'\*\*OPEN\b', cells[6]):
             still.append(cells[1].strip("*"))
-    listed = set(re.findall(r'^\| (F\d+) \|', page, re.M))
+    # ARH-01: scope lookup to the Open section ("Still open:" through the next
+    # closing paragraph), not every table anywhere in README.md.
+    sec_i = page.find("Still open:")
+    sec_j = page.find("\nThe other four were closed", sec_i) if sec_i >= 0 else -1
+    open_sec = page[sec_i:sec_j] if (sec_i >= 0 and sec_j > sec_i) else ""
+    listed = set(re.findall(r'^\| (F\d+) \|', open_sec, re.M))
+    legacy_non_open = {"F5", "F15", "F17", "F91"}
     missing = [f for f in still if f not in listed]
+    stale = sorted((listed - set(still)) - legacy_non_open, key=lambda s: int(s[1:]))
     said = "The open ones are listed below" in page
-    report("every open finding is listed on the packet's front page", bool(still) and said and not missing,
-           ("the register marks no row OPEN: the pattern no longer matches it" if not still else
+    report("every open finding is listed on the packet's front page",
+           bool(still) and bool(open_sec) and not bad_rows and said and not missing and not stale,
+           ("malformed audit.md rows (expected 8 unescaped pipes): " + ", ".join(bad_rows) if bad_rows else
+            "the register marks no row OPEN: the pattern no longer matches it" if not still else
+            "docs/review/README.md Open section markers moved" if not open_sec else
             "the page no longer says its open findings are listed below" if not said else
-            "open in the register and in no table of docs/review/README.md: " + ", ".join(missing)) if (not still or not said or missing)
+            "open in the register and missing from docs/review/README.md Open tables: " + ", ".join(missing) if missing else
+            "listed in docs/review/README.md Open tables but no longer OPEN in register: " + ", ".join(stale))
+           if (not still or not open_sec or bad_rows or not said or missing or stale)
            else "%d open in the register (%s), each with a row" % (len(still), ", ".join(still)))
 
 

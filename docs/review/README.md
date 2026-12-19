@@ -49,9 +49,9 @@ system, which decides who may enroll.
    gate (`tools/audit/check_claim_map.py`, in CI) fails if anything the map
    cites stops existing.
 2. [The threat model](../v4/threat-model.md) and [the audit
-   register](../v4/audit.md). 916 findings (F0–F916), with severity, evidence and
+   register](../v4/audit.md). 925 findings (F0–F925), with severity, evidence and
    disposition; no F16 was ever assigned. The open ones are listed below.
-3. The two specifications. The deployment spec's §20 lists 196 errata, each
+3. The two specifications. The deployment spec's §20 lists 202 errata, each
    citing the finding that forced it.
 4. [REPRODUCE.md](REPRODUCE.md): how to re-run every result, and where CI
    and the nightly run them on Linux.
@@ -62,7 +62,7 @@ system, which decides who may enroll.
 
 - **Tests** are named checks, not exit codes. The suite is 70 tests with the
   browser client, run under ASan and UBSan on Linux and macOS in CI.
-- **Mutations**: 1002 committed defects in 183 campaigns, each of which must be
+- **Mutations**: 1028 committed defects in 185 campaigns, each of which must be
   caught *by a named check*. The nightly runs all of them. Since V4-14a a
   mutation the compiler refuses no longer counts as caught unless the
   compiler is the check; that change found two properties no test had been
@@ -97,7 +97,7 @@ page said only F91 until V4-38, F120):
 | F15 | Info | v1's x86_64 performance target was never measured on x86_64, and v1's code is gone, so it cannot be |
 | F17 | Med | Req 4.9 (no secret-dependent control flow) is partly pinned: since V4-15b a gate fails if a constant-time comparison site stops using one, but nothing measures timing. Req 4.8, its other half, closed in V4-11. Since V4-65 one path is measured, §7.3's decoy flow (`bench_decoy`), and it found F135 |
 
-Twenty-eight more are open in the register, each with its reasons there. This list
+Twenty-seven more are open in the register, each with its reasons there. This list
 was missing all of them until V4-266, and since V4-268
 `tools/audit/check_claim_map.py` fails if a row the register marks OPEN has
 no row here:
@@ -105,10 +105,12 @@ no row here:
 | Finding | Severity | In one line |
 |---|---|---|
 | F892 | Med | The identity key signs a bare 32-byte digest under an empty ML-DSA context, and `mldsa_sign` is exported: a program of the owner's that also signs a peer's challenges with that key signs handshakes for whoever asks. Nothing in the daemon does. Since V4-379 [docs/library.md](../library.md) states the rule (the identity key signs handshakes and nothing else). Since V4-380 `mldsa_sign_ctx` and `mldsa_verify_ctx` are the functions for a program's own signatures, and neither kind of signature is accepted as the other. The owner's: whether the handshake's own signature takes a context, which changes the wire |
-| F910 | Med | A sender with many addresses (every `/64` of one IPv6 `/48` is one) never meets a per-address limit and holds every connection slot with upgrades that then say nothing: at the defaults honest logins are closed or answered 429 for as long as it lasts. Availability only; no signature is spent. Stated in spec 18 since V4-380. Recommended: a second bucket per `/48`, `max_slots` checked against rate times timeout, and at capacity closing the oldest connection that has sent no ClientHello; a flood from many addresses is otherwise the proxy's to meet |
-| F911 | Med | One enrolled device is refunded every login it completes, so it is outside the per-address rate, and 256 logins in ten seconds fill the replay ledger: every other login is closed until entries expire. Availability only; logged under the device's handle, and revoking the device ends it. Stated in spec 18 since V4-380. Recommended: a login rate per handle, counted after the signature verifies |
-| F273 | Med | A daemon that refuses its configuration is restarted every two seconds for ever, and the unit never shows as failed; recommended (review 66): a start limit, 5 starts in 120 s, with `RequiresMountsFor=` |
-| F309 | Med | The operator's loopback listener is outside the rate limiter, the per-address cap and Req 12; recommended: its own connection cap |
+| F893 | Info | What the library does not do for a linking program (plain exported names, CMake targets, no version macro, silent `RLIMIT_MEMLOCK` failure, etc.) is recorded in [docs/library.md](../library.md); symbol prefix, version number, and liboqs external-project packaging remain owner choices |
+| F897 | Low | `enroll-device` and `enroll-operator` print the key fingerprint and enforce `--expect-fp` since V4-380; still open (small): `authd_client keygen` does not print the fingerprint itself, so the owner runs `sha256sum` |
+| F910 | Med | Open in part: V4-385 added a secondary IPv6 `/48` aggregate bucket (`RATELIMIT_P48_ENTRIES=512`, 4× `per_min`/`burst`/`max_conns`) and a `--check-config` warning when `rate_global_per_sec * handshake_timeout_ms > max_slots`. Distributed IPv4/multi-`/48` floods remain the proxy's to meet, and evicting silent pre-ClientHello connections remains an owner design choice |
+| F911 | Med | Open in part: V4-385 added `ratelimit_refund_for()` capping refunds at `32` per handle per `10000` ms while preserving CGNAT refunds for other handles. Multi-handle abuse, ledger sizing above `max_slots`, and a configurable post-verify per-handle login rate remain owner choices |
+| F151 | Low | Lookups that overrun F135's time floor (10 µs since V4-85) are 2.5–5× more frequent for enrolled handles in a 20,000-device store; overruns are not hidden |
+| F152 | Info | ML-DSA verify time depends slightly on the public key (~40 ns in process; not distinguishable end to end); public-key data, not secret |
 | F288 | Low | On server-class shared hardware the pin's 10 µs time floor is below the lookup's 99th percentile |
 | F398 | Low | A signup whose reply is lost cannot be retried: two sentences of spec 8 disagree; recommended: `idempotent=1` when user, handle and key all match, once the owner says what a site may conclude from it (a handle and a key are not secrets) |
 | F156 | Low | A known user's recovery refusal is still tens of microseconds slower than an unknown user's: it lists the codes and writes the failure count, which an unknown user's does not |
@@ -125,11 +127,8 @@ no row here:
 | F872 | Low | `list-users`, `list-devices` and `audit-tail` stop at 24 entries and cannot page, so an operator cannot list a 25th user or a user's 25th device row; recommended: an `after=` cursor, and `list-devices` leaving out revoked rows unless asked. The runbook states the bound since V4-377 |
 | F900 | Low | `authd_admin rewrap`, which is also how a device key's passphrase is changed, applies neither the passphrase policy nor `keygen`'s refusal of a carriage return (since V4-380 it warns of the latter); recommended: a device-side command that changes a passphrase under `keygen`'s rules |
 | F901 | Low | The passphrase policy knows no word and no keyboard row outside ASCII (a run in any alphabet is caught since V4-380): a Russian keyboard's top row is rated 79 bits. The owner's: credit a character outside ASCII as a lower-case letter, or say on the page what is recognised |
-| F902 | Low | A browser identity whose passphrase predates V4-85's stricter policy cannot rotate its key: the browser's rotation applies the policy to the passphrase the key already has; recommended: a seal for rotation that skips the policy for the passphrase that just opened the current key |
-| F903 | Info | A new passphrase file with a line break, a NUL or an escape inside it is accepted by `keygen`; recommended: refuse a control byte in a NEW passphrase, by name, as F465 did the trailing carriage return |
 | F904 | Info | Passphrases are not Unicode-normalised: the same words typed where characters are composed differently do not open the key; recommended: NFC for new passphrases in the page, and a sentence in spec 14 |
 | F908 | Info | Why a device was revoked or a user disabled, and through which socket, is outside the audit chain, and no command prints the reason; recommended: the socket and a one-word reason in the audit detail |
-| F913 | Info | A network peer chooses how many lines the daemon logs: one per refused connection, before any limiter; journald's own limit then drops lines; recommended: at most one a second with a count, as F750 did for another event |
 | F453 | Low | A recovery code can be phished: a username and one code, given to a look-alike page, recover the account; recommended: tell the account's other sessions |
 | F511 | Low | The CLI's pasted login code can be phished: `--state` binds the code to whatever state a look-alike page supplies; recommended (review 66): document `--state` as operators and testing only; naming the server identity would print `authd`, not a site |
 

@@ -228,8 +228,10 @@ POST = {
          "echo \"MEASURED after a restart: run=$(sudo test -e /run/mldsa-authd/probe.sqlite3 && echo kept || echo gone) "
          "devshm=$(sudo test -e /dev/shm/probe.sqlite3 && echo kept || echo gone) "
          "daemon=$(systemctl is-active mldsa-authd || true)\"; sudo rm -f /dev/shm/probe.sqlite3; sudo rm -rf /srv/probe.d"],
-    19: [LOGIN_OLD + " > /tmp/old.out 2>&1 && echo old-key-ACCEPTED || echo old-key-refused; tail -n 2 /tmp/old.out"],
-    20: [LOGIN + " > /tmp/dis.out 2>&1 && echo disabled-user-ACCEPTED || echo disabled-user-refused; tail -n 2 /tmp/dis.out"],
+    19: ["rc=0; " + LOGIN_OLD + " > /tmp/old.out 2>&1 || rc=$?; "
+         "[ \"$rc\" -eq 1 ] && grep -q 'failed at login-code' /tmp/old.out && echo old-key-refused || echo \"old-key-rc=$rc\"; tail -n 2 /tmp/old.out"],
+    20: ["rc=0; " + LOGIN + " > /tmp/dis.out 2>&1 || rc=$?; "
+         "[ \"$rc\" -eq 1 ] && grep -q 'failed at login-code' /tmp/dis.out && echo disabled-user-refused || echo \"disabled-user-rc=$rc\"; tail -n 2 /tmp/dis.out"],
     # V4-381 (F915): the device step 21 enrolled by its fingerprint logs in,
     # and the fingerprint the daemon answered is the one sha256sum printed
     # from the .pub file (the runbook says the two are the same value).
@@ -240,8 +242,9 @@ POST = {
          LOGIN.replace("$HANDLE", "$H2").replace("~/.mldsa/", "~/.mldsa-second/")
          + " > /tmp/second.out 2>&1 && echo second-device-ACCEPTED || echo second-device-refused; "
            "tail -n 2 /tmp/second.out",
-         LOGIN.replace("$HANDLE", "$H1").replace("~/.mldsa/", "~/.mldsa-lost/")
-         + " > /tmp/lost.out 2>&1 && echo lost-device-ACCEPTED || echo lost-device-refused; "
+         "rc=0; " + LOGIN.replace("$HANDLE", "$H1").replace("~/.mldsa/", "~/.mldsa-lost/")
+         + " > /tmp/lost.out 2>&1 || rc=$?; "
+         "[ \"$rc\" -eq 1 ] && grep -q 'failed at login-code' /tmp/lost.out && echo lost-device-refused || echo \"lost-device-rc=$rc\"; "
            "tail -n 1 /tmp/lost.out",
          "echo \"fp-agrees=$([ \"$(tail -c 1952 $H2.pub | sha256sum | cut -c1-64)\" = "
          "\"$(grep -oE 'fp=[0-9a-f]{64}' /tmp/enrol21.out | head -n 1 | cut -c4-)\" ] && echo yes || echo no)\""],
@@ -264,8 +267,8 @@ POST = {
          # through echo. A zero means nothing unless the listing worked, so
          # the two files that must be there are counted from the same listing.
          "sudo ls /var/lib/mldsa-authd/ /etc/mldsa-authd/ > /tmp/ls23.txt; "
-         "echo \"listed=$(grep -cE '^(server\\.ek|passphrase\\.cred)$' /tmp/ls23.txt)\"; "
-         "echo \"leftovers=$(grep -cE '\\.(old|new)$' /tmp/ls23.txt)\""],
+         "echo \"listed=$(grep -cE '^(server\\.ek|passphrase\\.cred)$' /tmp/ls23.txt || true)\"; "
+         "echo \"leftovers=$(grep -cE '\\.(old|new)$' /tmp/ls23.txt || true)\""],
     # Step 18's journal check, made here: with log_identities = hashed and
     # log_client_ip = prefix, no line may carry a plain id= or a full address.
     # A count of zero full addresses means nothing if no line carries an
@@ -278,11 +281,11 @@ POST = {
          "-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Origin: https://localhost' "
          "https://localhost/authd/v1 || true; sleep 1",
          "sudo journalctl -u mldsa-authd --no-pager > /tmp/j16.txt; "
-         "echo \"plain-ids=$(grep -cE '[[:space:]]id=' /tmp/j16.txt)\"; "
+         "echo \"plain-ids=$(grep -cE '[[:space:]]id=' /tmp/j16.txt || true)\"; "
          # IPv4 AND IPv6: `localhost` is ::1 first, so Caddy's preamble
          # carries an IPv6 address (V4-99: an IPv4-only pattern saw none).
-         "echo \"full-src=$(grep -cE 'src=[0-9A-Fa-f:.]+([[:space:]]|$)' /tmp/j16.txt)\"; "
-         "echo \"prefix-src=$(grep -cE 'src=[0-9A-Fa-f:.]+/(24|48)([[:space:]]|$)' /tmp/j16.txt)\"; "
+         "echo \"full-src=$(grep -cE 'src=[0-9A-Fa-f:.]+([[:space:]]|$)' /tmp/j16.txt || true)\"; "
+         "echo \"prefix-src=$(grep -cE 'src=[0-9A-Fa-f:.]+/(24|48)([[:space:]]|$)' /tmp/j16.txt || true)\"; "
          "grep -F 'event=client-address' /tmp/j16.txt | tail -n 2",
          # V4-100: a person in a browser, through Caddy, the site and the
          # daemon as deployed (tools/rehearsal_browser.mjs).
@@ -322,9 +325,9 @@ POST = {
          "-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Origin: https://localhost' -H 'User-Agent: RehearsalAgent/1' "
          "'https://localhost/authd/v1?state=REHEARSALSTATE' || true; sleep 1",
          "sudo journalctl -u caddy --no-pager > /tmp/jc.txt; "
-         "echo \"caddy-502=$(grep -cE '\"status\": ?502' /tmp/jc.txt) caddy-state=$(grep -c REHEARSALSTATE /tmp/jc.txt) "
-         "caddy-agent=$(grep -c RehearsalAgent /tmp/jc.txt) "
-         "caddy-full-ip=$(grep -cE '\"(remote|client)_ip\": ?\"(::1|127\\.0\\.0\\.1)\"' /tmp/jc.txt)\"",
+         "echo \"caddy-502=$(grep -cE '\"status\": ?502' /tmp/jc.txt || true) caddy-state=$(grep -c REHEARSALSTATE /tmp/jc.txt || true) "
+         "caddy-agent=$(grep -c RehearsalAgent /tmp/jc.txt || true) "
+         "caddy-full-ip=$(grep -cE '\"(remote|client)_ip\": ?\"(::1|127\\.0\\.0\\.1)\"' /tmp/jc.txt || true)\"",
          # The runbook's OWN restore and audit-verify blocks (step 12), not a
          # copy of them: @runbook:STEP:MARKER is that step's block holding
          # MARKER, with the step's substitutions applied.
@@ -338,7 +341,7 @@ POST = {
          "sudo authd_admin list-users --socket /run/mldsa-authd/admin.sock | tee /tmp/users.after",
          # list-users prints ids in hex
          "U=$(printf browser-user | od -An -tx1 | tr -d ' \\n'); "
-         "echo \"browser-user-before=$(grep -c \"user=$U \" /tmp/users.before) after-restore=$(grep -c \"user=$U \" /tmp/users.after)\"",
+         "echo \"browser-user-before=$(grep -c \"user=$U \" /tmp/users.before || true) after-restore=$(grep -c \"user=$U \" /tmp/users.after || true)\"",
          # V4-291 (F488): the same restore block a second time, with the first
          # restore's copy still aside, must refuse and change nothing -- it
          # used to move the restored backup over the original's only copy.
@@ -500,8 +503,9 @@ FORBID_CLEAN = {
     9: ["Nov 11 10:00:00 host mldsa-authd[812]: info event=memlock-limit need=10485760",
         "Nov 11 10:00:00 host mldsa-authd[812]: info event=started"],
 }
-# commands whose nonzero exit is the documented result, not a failure
-ALLOW_NONZERO = {16: ["grep"], 23: ["grep"], 24: ["grep"]}
+# commands whose nonzero exit is the documented result, not a failure (ARH-09:
+# no wildcard '*grep*'; each expected-zero grep -c uses explicit '|| true').
+ALLOW_NONZERO = {}
 
 
 # A fenced block inside a numbered step that is NOT commands: (step, a line

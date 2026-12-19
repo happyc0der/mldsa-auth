@@ -133,7 +133,7 @@ add_test(NAME consumer_cxx
                  ${CMAKE_CURRENT_BINARY_DIR}/consumer_cxx.work ${PROJECT_SOURCE_DIR}
                  $<TARGET_FILE:mldsa_core> $<TARGET_FILE:oqs> ${LIBSODIUM_LIBRARY} ${LIBSODIUM_INCLUDE_DIR}
                  ${MLDSA_SANITIZE_FLAGS})
-set_tests_properties(consumer_cxx PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL: ")
+set_tests_properties(consumer_cxx PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL: " SKIP_RETURN_CODE 77)
 
 # Zero-allocation Gate 1 (spec §8 Step 5). counting_secure_mem.c defines all
 # three secure_mem_* symbols, so when this executable is linked against the

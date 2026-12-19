@@ -16,7 +16,7 @@
 # The flags are the tree's own sanitizer flags, so that in an ASan or UBSan
 # tree the C++ program is instrumented like everything else in it.
 #
-# No C++ compiler beside the C compiler: SKIP, exit 0. The project is C and
+# No C++ compiler beside the C compiler: SKIP, exit 77. The project is C and
 # does not need one to build.
 set -u
 CXX=$1; WORK=$2; REPO=$3; CORE=$4; OQS=$5; SODIUM=$6; SODIUM_INC=$7
@@ -25,7 +25,7 @@ shift 7
 case "$CXX" in
 ""|*NOTFOUND)
     echo "SKIP: CONSUMER-CXX: no C++ compiler was found beside the C compiler, so the library was not built into a C++ program"
-    exit 0 ;;
+    exit 77 ;;
 esac
 
 rm -rf "$WORK" && mkdir -p "$WORK" || { echo "FAIL: CONSUMER-CXX: cannot make $WORK"; exit 1; }

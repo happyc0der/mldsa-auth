@@ -49,7 +49,7 @@ case "$(uname -s)" in
       hdr=$($READELF -h "$f" 2>/dev/null); ph=$($READELF -lW "$f" 2>/dev/null); dyn=$($READELF -dW "$f" 2>/dev/null)
       case "$hdr" in (*"DYN (Position-Independent Executable"*|*"DYN (Shared object"*) P=yes;; (*) P=no;; esac
       case "$ph"  in (*GNU_RELRO*) R=yes;; (*) R=no;; esac
-      case "$dyn" in (*BIND_NOW*|*"NOW"*) N=yes;; (*) N=no;; esac
+      if printf '%s\n' "$dyn" | grep -qE '\(BIND_NOW\)|\(FLAGS\).*(^|[^A-Z0-9_])BIND_NOW([^A-Z0-9_]|$)|\(FLAGS_1\).*(^|[^A-Z0-9_])NOW([^A-Z0-9_]|$)'; then N=yes; else N=no; fi
       # F358: no GNU_STACK header at all is not "non-executable": on x86_64
       # the kernel then makes the stack executable. It read as yes.
       case "$ph"  in (*"GNU_STACK"*RWE*) X=no;; (*"GNU_STACK"*) X=yes;; (*) X=no;; esac
