@@ -18,8 +18,15 @@ Documentation=https://github.com/happyc0der/mldsa-auth
 # The daemon binds a Unix socket the proxy connects to; it does not require the
 # proxy, and it must be able to start before it so the socket exists when the
 # proxy first tries.
-After=network.target
-Wants=network.target
+After=network.target time-sync.target
+Wants=network.target time-sync.target
+# F273 / DEPLOY-04: exit 3 loops past systemd's default 5-in-10s limit because
+# RestartSec=2s spans >2 s per cycle. Bound restarts so persistent config/key
+# errors enter `failed` and appear in `systemctl --failed`.
+StartLimitIntervalSec=120
+StartLimitBurst=5
+# DEPLOY-04: wait for late-mounted state/config volumes before creating dirs.
+RequiresMountsFor=/var/lib/mldsa-authd /etc/mldsa-authd
 
 [Service]
 # Type=notify (V4-104): the daemon says READY=1 once its key is unsealed and
@@ -60,9 +67,11 @@ WatchdogSec=30s
 # connection's deadline passes, so a stop can take as long as the larger of
 # handshake_timeout_ms and idle_timeout_ms (60 s as shipped). This is
 # systemd's default, written down so that it is seen beside that: raise it
-# if you raise idle_timeout_ms past it, or the stop ends in SIGKILL. A
-# BACKUP that is running is finished first, however long the copy takes
-# (authd_admin allows it ten minutes): a stop during one waits for it too.
+# if you raise idle_timeout_ms past it, or the stop ends in SIGKILL. Note
+# (DEPLOY-20): systemd sends SIGKILL after TimeoutStopSec even if a BACKUP is
+# still copying (authd_admin allows up to ten minutes); raise TimeoutStopSec
+# if backups routinely exceed 90 s, and remove any partial backup file before
+# retrying after a killed stop.
 TimeoutStopSec=90s
 WatchdogSignal=SIGKILL
 

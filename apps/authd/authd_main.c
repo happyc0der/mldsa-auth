@@ -150,13 +150,23 @@ static void on_signal(int sig)
 
 static uint64_t now_ms(void)
 {
+    /* B-09: keep the last good monotonic reading instead of returning 0u on
+     * clock_gettime failure (which freezes deadlines/ledger/retry backoff and
+     * underflows watchdog deltas). */
+    static uint64_t g_mono_last_ms = 0u;
     struct timespec ts;
 #if defined(CLOCK_MONOTONIC)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-        return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+        const uint64_t ms = (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+        if (ms > g_mono_last_ms) {
+            g_mono_last_ms = ms;
+        }
+        return g_mono_last_ms;
     }
+    return g_mono_last_ms;
+#else
+#error "CLOCK_MONOTONIC is required"
 #endif
-    return 0u;
 }
 
 /* The loop's clock (F224). The main loop reads the time before each
@@ -910,18 +920,20 @@ int main(int argc, char **argv)
          * expiry cannot disagree. */
         app.now_ms = now_ms();
         app.now_unix = wall_now(app.now_ms);
-        if (wd_ms != 0u && app.now_ms - wd_last_ms >= (uint64_t)wd_ms) {
+        uint64_t wd_elapsed = (app.now_ms >= wd_last_ms) ? app.now_ms - wd_last_ms : 0u;
+        if (wd_ms != 0u && wd_elapsed >= (uint64_t)wd_ms) {
             /* A ping that cannot be sent is not retried harder: if it goes
              * on failing, systemd restarts the daemon, which is the point. */
             (void)authd_sd_notify("WATCHDOG=1");
             wd_last_ms = app.now_ms;
+            wd_elapsed = 0u;
         }
         authd_app_maybe_sweep(&app);
         /* F340: never past the moment the next ping is due. */
         /* F728 (V4-351): and never past the nearest deadline of a
          * connection. */
         const int idle_wait_ms = evloop_wait_ms(&ev, app.now_ms,
-                                                authd_sd_watchdog_wait_ms(wd_ms, app.now_ms - wd_last_ms, 1000));
+                                                authd_sd_watchdog_wait_ms(wd_ms, wd_elapsed, 1000));
         if (evloop_run_once(&ev, draining ? 50 : idle_wait_ms, app.now_ms) < 0) {
             if (errno == EINTR) {
                 continue;

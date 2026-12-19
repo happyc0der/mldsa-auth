@@ -72,7 +72,7 @@ M = {
                 "    r->refunded++; r->global_tokens_milli += 1000u; /* MUTATION MB13 */")]),
  "MB14": (CN, [('        authd_log_slot(AUTHD_LOG_INFO, "client-auth-failed", slot->index);',
                 '        authd_log_slot(AUTHD_LOG_INFO, "client-auth-failed", slot->index);\n'
-                '        if (slot->addr_admitted && app->rl != NULL) { ratelimit_refund(app->rl, conn_io_client_addr(&slot->io), app->now_ms); } /* MUTATION MB14 */')]),
+                '        if (slot->addr_admitted && app->rl != NULL) { ratelimit_refund_for(app->rl, conn_io_client_addr(&slot->io), c->handle, c->handle_len, app->now_ms); } /* MUTATION MB14 */')]),
  "MB15": (RL, [("    ratelimit_entry_t *e = &r->e[at];\n    refill_addr(r, e, now_ms);",
                 "    ratelimit_entry_t *e = &r->e[at];\n    refill_addr(r, e, now_ms / 1000u); /* MUTATION MB15 */")]),
  "MB16": (PR, [("    quiet.c_lflag &= (tcflag_t)~(ECHO | ECHOE | ECHOK | ECHONL);",

@@ -23,6 +23,10 @@ static inline int64_t authd_wall_next(int64_t got, int64_t *last_unix, uint64_t 
     if (*last_unix <= 0) {
         return -1;
     }
+    /* B-09: never underflow if the monotonic clock regressed or failed. */
+    if (now_ms < *last_ms) {
+        return *last_unix;
+    }
     return *last_unix + (int64_t)((now_ms - *last_ms) / 1000u);
 }
 

@@ -120,11 +120,14 @@ inc "rm -rf /deps/_deps && cp -a /src/b/_deps /deps/_deps" || true
 # reverse_proxy, the Unix upstream, `proxy_protocol v2` -- is used verbatim, so
 # an example that drifted from what works would fail this leg.
 inc "mkdir -p /run/mldsa-authd"
-# The example has a global options block of its own since V4-291 (its log
-# filter, F489), and Caddy takes one, first in the file: the test's two
-# options go into it rather than into a second block before it.
-inc "sed -e 's/^\\tlog default {/\\tadmin off\\n\\tauto_https off\\n&/' -e 's/^authd.example.com {/:8080 {/' /src/deploy/Caddyfile.example > /etc/Caddyfile"
-inc "grep -q '^:8080 {' /etc/Caddyfile && grep -q 'proxy_protocol v2' /etc/Caddyfile && grep -q 'auto_https off' /etc/Caddyfile" \
+# The example sets `admin off` itself since V4-385 (DEPLOY-01) and has a
+# global options block since V4-291 (its log filter, F489); Caddy takes one,
+# first in the file. Assert `admin off` is shipped verbatim and inject only
+# `auto_https off` (no domain/ACME inside the container).
+inc "grep -q '^[[:space:]]*admin off$' /src/deploy/Caddyfile.example" \
+    || fail "deploy/Caddyfile.example does not disable the Caddy admin API (DEPLOY-01)"
+inc "sed -e 's/^\\tlog default {/\\tauto_https off\\n&/' -e 's/^authd.example.com {/:8080 {/' /src/deploy/Caddyfile.example > /etc/Caddyfile"
+inc "grep -q '^:8080 {' /etc/Caddyfile && grep -q 'proxy_protocol v2' /etc/Caddyfile && grep -q 'auto_https off' /etc/Caddyfile && grep -q '^[[:space:]]*admin off$' /etc/Caddyfile" \
     || { inc "cat /etc/Caddyfile"; fail "deploy/Caddyfile.example did not adapt as expected"; }
 
 inc "caddy validate --config /etc/Caddyfile --adapter caddyfile > /tmp/val.log 2>&1" \
@@ -233,7 +236,7 @@ echo "PASS: CADDY: and it says so in the log"
 # Caddy -- and, the control, must NOT be through a third whose configuration
 # has that one line taken out, or this check could not fail.
 inc "sed -e '/header_up -Cookie/d' -e 's/^:8080 {/:8082 {/' /etc/Caddyfile > /etc/Caddyfile.cookie"
-inc "grep -q '^:8082 {' /etc/Caddyfile.cookie && ! grep -q header_up /etc/Caddyfile.cookie && grep -q 'header_up -Cookie' /etc/Caddyfile" \
+inc "grep -q '^:8082 {' /etc/Caddyfile.cookie && ! grep -q 'header_up -Cookie' /etc/Caddyfile.cookie && grep -q 'header_up -Cookie' /etc/Caddyfile" \
     || fail "the cookie-forwarding Caddyfile was not derived as intended, or the example no longer strips cookies"
 inc "caddy start --config /etc/Caddyfile.cookie --adapter caddyfile > /tmp/caddy3.log 2>&1" \
     || { inc "cat /tmp/caddy3.log"; fail "the third caddy would not start"; }

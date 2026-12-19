@@ -59,6 +59,17 @@
  * daemon can say when the cap is what binds. */
 #define RATELIMIT_ENTRIES      1024u
 #define RATELIMIT_ENTRIES_MAX 16384u
+/* Secondary IPv6 /48 aggregate bucket table (B-01 / F910): rotating /64s
+ * inside a single /48 share this table at RATELIMIT_P48_MULT times the
+ * per-address budget, so one /48 cannot bypass per-address limits. */
+#define RATELIMIT_P48_ENTRIES   512u
+#define RATELIMIT_P48_MULT        4u
+/* Per-handle refund cap (B-02 / F911): limits how many times one enrolled
+ * device can reclaim its per-address token per window, stopping one key from
+ * filling the replay ledger via unbounded F81 refunds. */
+#define RATELIMIT_HANDLE_REFUND_SLOTS      256u
+#define RATELIMIT_HANDLE_REFUND_MAX         32u
+#define RATELIMIT_HANDLE_REFUND_WINDOW_MS 10000u
 
 /* Bounds for the operator-set values. The spec fixes no numbers (§17 lists
  * them as operator policy), so these are policy with a documented default, the
@@ -92,17 +103,44 @@ typedef struct {
 } ratelimit_entry_t;
 
 typedef struct {
+    uint8_t  key[6];
+    uint8_t  used;           /* 0 = free */
+    uint64_t tokens_milli;
+    uint64_t last_ms;
+    uint32_t conns;
+} ratelimit_p48_entry_t;
+
+typedef struct {
+    uint8_t  tag[8];         /* SipHash-2-4 tag of handle under hash_key */
+    uint64_t window_start_ms;
+    uint32_t count;
+    uint8_t  used;
+} ratelimit_handle_refund_t;
+
+typedef struct {
     uint8_t  hash_key[16];   /* crypto_shorthash_KEYBYTES */
     uint32_t per_min;
     uint32_t burst;
     uint32_t global_per_sec;
     uint32_t max_conns;
+    /* Precomputed refill step parameters (B-08): avoids gcd_u64() per entry. */
+    uint64_t addr_step_tok;
+    uint64_t addr_step_ms;
+    uint32_t p48_per_min;
+    uint32_t p48_burst;
+    uint32_t p48_max_conns;
+    uint64_t p48_step_tok;
+    uint64_t p48_step_ms;
 
     uint64_t global_tokens_milli;
     uint64_t global_last_ms;
+    uint64_t last_sweep_ms;
 
     ratelimit_entry_t *e;    /* the caller's table (F338) */
     size_t   n_entries;      /* 0 = no table: every address is DENY_TABLE */
+
+    ratelimit_p48_entry_t     p48[RATELIMIT_P48_ENTRIES];
+    ratelimit_handle_refund_t handle_refunds[RATELIMIT_HANDLE_REFUND_SLOTS];
 
     /* observable, for the operator and for tests */
     uint64_t admitted;
@@ -111,6 +149,7 @@ typedef struct {
     uint64_t denied_global;
     uint64_t denied_table;
     uint64_t refunded;
+    uint64_t refund_capped;
 } ratelimit_t;
 
 /* Zeroes the table, draws a fresh SipHash key and starts every bucket FULL, so
@@ -177,6 +216,16 @@ void ratelimit_release(ratelimit_t *r, const authd_addr_t *addr);
  * and an authenticated handshake did that work. An address the table no
  * longer holds is a no-op; one with an open connection cannot be reclaimed. */
 void ratelimit_refund(ratelimit_t *r, const authd_addr_t *addr, uint64_t now_ms);
+
+/* Like ratelimit_refund, but caps refunds per `handle` to
+ * RATELIMIT_HANDLE_REFUND_MAX within RATELIMIT_HANDLE_REFUND_WINDOW_MS
+ * (B-02 / F911). A NULL or empty handle is not refunded. */
+void ratelimit_refund_for(ratelimit_t *r, const authd_addr_t *addr,
+                          const uint8_t *handle, size_t handle_len, uint64_t now_ms);
+
+/* Reclaims expired idle entries back to free slots using backward-shift
+ * deletion so open-addressing probe chains stay short (B-08). */
+void ratelimit_sweep(ratelimit_t *r, uint64_t now_ms);
 
 /* Connections currently counted for `addr`. For tests and for the log. */
 uint32_t ratelimit_conns(const ratelimit_t *r, const authd_addr_t *addr);

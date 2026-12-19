@@ -62,6 +62,7 @@ typedef struct {
      * lifecycle, which is this struct's job. */
     int          addr_settled;
     int          addr_admitted;
+    int          from_tcp;      /* PROTO only: accepted from a non-WS (loopback TCP) listener (B-04) */
     /* PROTO slots: the handshake has completed. Until it has, the handshake
      * deadline set at accept stands, and serving a frame does not re-arm it:
      * the idle deadline belongs to a live session only. */
@@ -131,6 +132,8 @@ typedef void (*evloop_on_close_fn)(void *user, authd_slot_t *slot);
  * second for a listener is the bound. The count is in `stopped refused=`. */
 #define EVLOOP_PEER_REJECT_LOG_MS 1000u
 #define EVLOOP_PEER_REJECT_UIDS   8u
+/* B-07 / F913: accept-refused-no-slot is emitted at most once per interval. */
+#define EVLOOP_REFUSE_LOG_MS      1000u
 /* F306: connections taken from ONE listener in one turn of the loop, accepted
  * or refused. The loop used to accept until the queue was empty; a peer that
  * refilled it as fast as it was emptied (refusals at a full pool cost it
@@ -161,6 +164,7 @@ typedef struct {
     size_t        n_slots;
     size_t        slot_cap;         /* remote slots in use at most; n_slots unless lowered (F207) */
     size_t        in_use;
+    size_t        tcp_in_use;       /* PROTO slots currently held by non-WS TCP listeners (B-04) */
 
     /* The local API gets its OWN pool. Sharing one would let a burst of
      * handshakes occupy every slot and lock the site out of EXCHANGE -- the
@@ -219,6 +223,9 @@ typedef struct {
         uint64_t said_ms;
     } peer_reject[AUTHD_MAX_LISTENERS][EVLOOP_PEER_REJECT_UIDS];
     uint64_t accept_retry_ms[AUTHD_MAX_LISTENERS];
+    /* B-07 / F913: interval throttle for accept-refused-no-slot. */
+    int      refused_no_slot_logged;
+    uint64_t refused_no_slot_log_ms;
     /* F307: the listener a connection was last accepted on. The next turn
      * starts with the one after it, so a listener whose queue is never empty
      * cannot take every freed slot ahead of the others. */

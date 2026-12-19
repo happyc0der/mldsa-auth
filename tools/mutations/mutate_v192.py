@@ -13,8 +13,8 @@ EV = "apps/authd/evloop.c"
 M = {
     "RG1": [(EV, "        if (s->state != SLOT_FREE && s->deadline_ms != 0u && now_ms >= s->deadline_ms &&\n            all[npfd + i].revents == 0) {\n",
              "        if (0 && s->state != SLOT_FREE && s->deadline_ms != 0u && now_ms >= s->deadline_ms && /* MUTATION RG1 */\n            all[npfd + i].revents == 0) {\n")],
-    "RG2": [(EV, "            if (left < wait) {\n",
-             "            if (0 && left < wait) { /* MUTATION RG2 */\n")],
+    "RG2": [(EV, "            const uint64_t left = (s->deadline_ms > now_ms) ? s->deadline_ms - now_ms : 0u;\n            if (left < wait) {\n",
+             "            const uint64_t left = (s->deadline_ms > now_ms) ? s->deadline_ms - now_ms : 0u;\n            if (0 && left < wait) { /* MUTATION RG2 */\n")],
     "RG3": [(EV, "            const uint64_t left = (s->deadline_ms > now_ms) ? s->deadline_ms - now_ms : 0u;\n",
              "            const uint64_t left = (s->deadline_ms > now_ms) ? s->deadline_ms - now_ms : (uint64_t)cap_ms; /* MUTATION RG3 */\n")],
 }

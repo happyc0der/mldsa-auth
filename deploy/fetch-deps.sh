@@ -27,6 +27,10 @@ DEPS="$HERE/cmake/Dependencies.cmake"
 for tool in curl git openssl; do
     command -v "$tool" > /dev/null 2>&1 || { echo "FAIL: $tool is not installed; fetch-deps.sh needs curl, git and openssl"; exit 1; }
 done
+if ! command -v shasum > /dev/null 2>&1 && ! command -v sha256sum > /dev/null 2>&1; then
+    echo "FAIL: neither shasum nor sha256sum is installed; fetch-deps.sh needs one for libsodium's SHA-256 pin"
+    exit 1
+fi
 
 pin() { sed -n "$1" "$DEPS" | head -1; }
 OQS_COMMIT=$(pin 's/^set(MLDSA_LIBOQS_COMMIT "\([0-9a-f]*\)").*/\1/p')
@@ -56,6 +60,14 @@ if [ ! -d "$DEST/liboqs.git" ]; then
     rm -rf "$DEST/liboqs.git.part"
     git clone --bare --depth 1 --branch "$OQS_TAG" \
         https://github.com/open-quantum-safe/liboqs.git "$DEST/liboqs.git.part"
+    # DEPLOY-17: verify HEAD inside the temp clone before moving it into place.
+    GOT=$(git --git-dir="$DEST/liboqs.git.part" rev-parse HEAD)
+    [ "$GOT" = "$OQS_COMMIT" ] || {
+        rm -rf "$DEST/liboqs.git.part"
+        echo "FAIL: liboqs $OQS_TAG is $GOT, pinned commit is $OQS_COMMIT"
+        echo "      the tag moved, or the clone is not what it claims; refusing to cache it"
+        exit 1
+    }
     mv "$DEST/liboqs.git.part" "$DEST/liboqs.git"
 fi
 GOT=$(git --git-dir="$DEST/liboqs.git" rev-parse HEAD)
@@ -75,32 +87,45 @@ fetch_verified() { # urls (space-separated, tried in order), destination, expect
     urls="$1"; out="$2"; want="$3"; hasher="$4"
     if [ ! -f "$out" ]; then
         echo "--- downloading $(basename "$out")"
+        tmp=$(mktemp "$DEST/.fetch-XXXXXX")
+        trap 'rm -f "$tmp"' EXIT INT TERM
         got_it=0
         for url in $urls; do
-            # Bounded (F274): with no limit a source that accepts the
-            # connection and sends nothing held the script for ever, and the
-            # next source in the list was never tried.
-            if curl -fsSL --connect-timeout 20 --max-time 600 -o "$out.part" "$url"; then got_it=1; break; fi
+            # Bounded with retries (F274, DEPLOY-17): with no limit a source that
+            # accepts the connection and sends nothing held the script for ever,
+            # and the next source in the list was never tried.
+            if curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 600 -o "$tmp" "$url"; then got_it=1; break; fi
             echo "    $url failed; trying the next source"
         done
-        [ "$got_it" -eq 1 ] || { rm -f "$out.part"; echo "FAIL: no source served $(basename "$out")"; exit 1; }
-        mv "$out.part" "$out"
+        [ "$got_it" -eq 1 ] || { rm -f "$tmp"; trap - EXIT INT TERM; echo "FAIL: no source served $(basename "$out")"; exit 1; }
+        # DEPLOY-17: verify hash on the temp file before committing to $out.
+        got=$($hasher "$tmp")
+        [ "$got" = "$want" ] || {
+            rm -f "$tmp"
+            trap - EXIT INT TERM
+            echo "FAIL: $(basename "$out") hashes $got, pinned $want"
+            echo "      refusing to cache it; nothing written to $out"
+            exit 1
+        }
+        chmod 0644 "$tmp"
+        mv "$tmp" "$out"
+        trap - EXIT INT TERM
+    else
+        got=$($hasher "$out")
+        [ "$got" = "$want" ] || {
+            echo "FAIL: $(basename "$out") hashes $got, pinned $want"
+            echo "      refusing to cache it; delete $out and retry"
+            exit 1
+        }
     fi
-    got=$($hasher "$out")
-    [ "$got" = "$want" ] || {
-        echo "FAIL: $(basename "$out") hashes $got, pinned $want"
-        echo "      refusing to cache it; delete $out and retry"
-        exit 1
-    }
     echo "ok   $(basename "$out")"
 }
 
-fetch_verified "$SODIUM_URL $SODIUM_MIRROR" "$DEST/libsodium-1.0.22.tar.gz" "$SODIUM_SHA" sha256_of
+fetch_verified "$SODIUM_URL $SODIUM_MIRROR" "$DEST/$(basename "$SODIUM_URL")" "$SODIUM_SHA" sha256_of
 
 # sqlite is pinned by SHA3-256, which neither shasum nor sha256sum computes.
 # openssl does, and it is on every host that has a TLS proxy.
 sha3_of() { openssl dgst -sha3-256 "$1" | sed 's/.*= //'; }
-command -v openssl > /dev/null 2>&1 || { echo "FAIL: openssl is needed for sqlite's SHA3-256 pin"; exit 1; }
 # F379: and it must be an openssl that HAS SHA3. LibreSSL 3.3 (macOS's own
 # /usr/bin/openssl) does not: it printed its usage, the hash came back empty,
 # and a correct download was reported as "hashes , pinned ..." with advice to
@@ -114,9 +139,13 @@ command -v openssl > /dev/null 2>&1 || { echo "FAIL: openssl is needed for sqlit
 fetch_verified "$SQLITE_URL" "$DEST/$(basename "$SQLITE_URL")" "$SQLITE_SHA3" sha3_of
 
 echo
+case "$(uname -m)" in
+    x86_64|amd64) OPT_HINT="x86-64-v3" ;;
+    *)            OPT_HINT="generic" ;;
+esac
 echo "Done. Build with:"
 echo "  cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release \\"
-echo "        -DMLDSA_OQS_OPT_TARGET=x86-64-v3 -DMLDSA_DEPS_CACHE=$DEST"
+echo "        -DMLDSA_OQS_OPT_TARGET=$OPT_HINT -DMLDSA_DEPS_CACHE=$DEST"
 echo
 # Finding F72, found by V4-11's own container proof: git refuses to read a
 # repository owned by another user (its safe.directory rule), so a cache

@@ -1349,6 +1349,19 @@ int authd_cli_config_warnings_as(const authd_config_t *cfg, const char *prog, ui
                     (unsigned long long)held, (unsigned)RATELIMIT_ENTRIES_MAX);
             said++;
         }
+        /* B-01 / F910: silent upgrades admitted at rate_global_per_sec can fill
+         * max_slots before the global bucket binds when rate * timeout > max_slots. */
+        const uint64_t peak_slots =
+            ((uint64_t)cfg->rate_global_per_sec * (uint64_t)cfg->handshake_timeout_ms + 999u) / 1000u;
+        if (peak_slots > (uint64_t)cfg->max_slots) {
+            fprintf(stderr,
+                    "%s: warning: rate_global_per_sec = %u over handshake_timeout_ms = %u can admit "
+                    "%llu concurrent connections, which exceeds max_slots = %u: silent upgrades from "
+                    "many addresses can fill the pool before the global limit binds (F910).\n",
+                    prog, cfg->rate_global_per_sec, cfg->handshake_timeout_ms,
+                    (unsigned long long)peak_slots, cfg->max_slots);
+            said++;
+        }
     }
     /* V4-380, F896: who can use admin.sock. The daemon makes it mode 0600,
      * its own; the kernel then lets in root and the daemon's own user, and

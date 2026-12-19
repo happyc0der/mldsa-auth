@@ -120,6 +120,17 @@ void authd_conn_bind(authd_app_t *app, authd_slot_t *slot)
 
 /* --- the client address, and what it is allowed to do (V4-10b) ----------- */
 
+/* B-07 / F913: emit high-rate network WARN lines at most once per interval. */
+static int warn_may_say(int *seen, uint64_t *last_ms, uint64_t now_ms)
+{
+    if (!*seen || now_ms < *last_ms || now_ms - *last_ms >= (uint64_t)AUTHD_CONN_WARN_LOG_MS) {
+        *seen = 1;
+        *last_ms = now_ms;
+        return 1;
+    }
+    return 0;
+}
+
 ev_action_t authd_conn_on_addr(void *user, authd_slot_t *slot)
 {
     authd_app_t *app = (authd_app_t *)user;
@@ -137,8 +148,10 @@ ev_action_t authd_conn_on_addr(void *user, authd_slot_t *slot)
      * happens, so the log says which rather than shouting "malformed". */
     if (addr->family == 0u) {
         app->refused_no_address++;
-        authd_log_slot_addr(AUTHD_LOG_WARN, "refused-no-client-address", slot->index,
-                            addr, "fail-closed");
+        if (warn_may_say(&app->log_no_addr_seen, &app->log_no_addr_ms, app->now_ms)) {
+            authd_log_slot_addr(AUTHD_LOG_WARN, "refused-no-client-address", slot->index,
+                                addr, "fail-closed");
+        }
         conn_io_ws_silence(&slot->io);
         return EV_ACTION_CLOSE;
     }
@@ -151,8 +164,10 @@ ev_action_t authd_conn_on_addr(void *user, authd_slot_t *slot)
     const ratelimit_verdict_t v = ratelimit_admit(app->rl, addr, app->now_ms);
     if (v != RATELIMIT_ALLOW) {
         app->refused_rate++;
-        authd_log_slot_addr(AUTHD_LOG_WARN, "refused-rate-limited", slot->index,
-                            addr, ratelimit_verdict_name(v));
+        if (warn_may_say(&app->log_rate_seen, &app->log_rate_ms, app->now_ms)) {
+            authd_log_slot_addr(AUTHD_LOG_WARN, "refused-rate-limited", slot->index,
+                                addr, ratelimit_verdict_name(v));
+        }
         /* 429 for "you, slow down"; 503 for "we have run out of room to track
          * addresses", which is our capacity problem and not the caller's rate. */
         (void)conn_io_ws_refuse(&slot->io, (v == RATELIMIT_DENY_TABLE) ? 503u : 429u);
@@ -375,8 +390,11 @@ static ev_action_t on_client_hello(authd_app_t *app, authd_slot_t *slot, authd_c
         sodium_memzero(sh, sizeof sh);
         /* RESOURCE_EXHAUSTED here is the pending ledger at capacity -- a real
          * operating condition, not a peer error, so it is logged as such. */
-        authd_log_slot_detail(AUTHD_LOG_WARN, "server-hello-failed", slot->index,
-                              (hst == HANDSHAKE_ERR_RESOURCE_EXHAUSTED) ? "ledger-full" : "kex");
+        if (hst != HANDSHAKE_ERR_RESOURCE_EXHAUSTED ||
+            warn_may_say(&app->log_ledger_seen, &app->log_ledger_ms, app->now_ms)) {
+            authd_log_slot_detail(AUTHD_LOG_WARN, "server-hello-failed", slot->index,
+                                  (hst == HANDSHAKE_ERR_RESOURCE_EXHAUSTED) ? "ledger-full" : "kex");
+        }
         app->handshakes_failed++;
         return EV_ACTION_CLOSE;
     }
@@ -583,7 +601,8 @@ static ev_action_t on_client_auth(authd_app_t *app, authd_slot_t *slot, authd_co
      * this far (above) -- and once, because a connection carries exactly one
      * handshake. See ratelimit_refund. */
     if (slot->addr_admitted && app->rl != NULL) {
-        ratelimit_refund(app->rl, conn_io_client_addr(&slot->io), app->now_ms);
+        ratelimit_refund_for(app->rl, conn_io_client_addr(&slot->io),
+                             c->handle, c->handle_len, app->now_ms);
     }
     authd_log_slot_id(AUTHD_LOG_INFO, "login-code-issued", slot->index, c->handle, c->handle_len);
     c->code_at_ms = rotate_clock(app);
@@ -900,6 +919,9 @@ void authd_app_maybe_sweep(authd_app_t *app)
         return;
     }
     app->next_sweep_ms = app->now_ms + (uint64_t)TOKEN_SWEEP_INTERVAL_MS;
+    if (app->rl != NULL) {
+        ratelimit_sweep(app->rl, app->now_ms);
+    }
 
     store_sweep_counts_t sc;
     if (store_sweep(app->store, app->now_unix, &sc) != STORE_OK) {

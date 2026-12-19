@@ -1370,6 +1370,127 @@ static void test_ratelimit(void)
           "refund: an unknown address is a no-op, not a new entry");
     ratelimit_refund(&r, &none, 0u);
     CHECK(r.refunded == 1u, "refund: no address, no refund");
+
+    /* B-01 / F910: secondary IPv6 /48 aggregate cap and bucket. Rotating /64s
+     * inside one /48 share 4x per_min, 4x burst, and 4x max_conns; another
+     * /48 and IPv4 remain independent. */
+    {
+        ratelimit_init(&r, rt, RATELIMIT_ENTRIES, 5u, 2u, 10000u, 2u, 1000u);
+        authd_addr_t v6 = { 6u, { 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x01, 0x00, 0x00 } };
+        int ok8 = 1;
+        for (uint8_t s = 0; s < 8u; s++) {
+            v6.addr[7] = s;
+            if (ratelimit_admit(&r, &v6, 1000u) != RATELIMIT_ALLOW) { ok8 = 0; }
+        }
+        CHECK(ok8, "p48: 8 distinct /64s inside one /48 fit in 4x max_conns (2 * 4 = 8)");
+        v6.addr[7] = 8u;
+        CHECK(ratelimit_admit(&r, &v6, 1000u) == RATELIMIT_DENY_CONNS,
+              "p48: the 9th /64 in the same /48 is refused DENY_CONNS");
+        /* Release all 8 and confirm the /48 token bucket (burst 2 * 4 = 8) binds. */
+        for (uint8_t s = 0; s < 8u; s++) {
+            v6.addr[7] = s;
+            ratelimit_release(&r, &v6);
+        }
+        CHECK(ratelimit_admit(&r, &v6, 1000u) == RATELIMIT_DENY_ADDR,
+              "p48: after releasing connections, the 9th /64 hits the /48 token bucket");
+        /* Refunding one /64 also credits the /48 aggregate bucket. */
+        v6.addr[7] = 0u;
+        ratelimit_refund(&r, &v6, 1000u);
+        v6.addr[7] = 8u;
+        CHECK(ratelimit_admit(&r, &v6, 1000u) == RATELIMIT_ALLOW,
+              "p48: refunding a /64 restores one /48 aggregate token");
+        /* Another /48 and an IPv4 address are unaffected. */
+        authd_addr_t other48 = { 6u, { 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x02, 0x00, 0x00 } };
+        CHECK(ratelimit_admit(&r, &other48, 1000u) == RATELIMIT_ALLOW &&
+              ratelimit_admit(&r, &a, 1000u) == RATELIMIT_ALLOW,
+              "p48: a different /48 and an IPv4 address are still admitted");
+    }
+
+    /* B-02 / F911: per-handle refund cap (32 per 10000 ms) preserves CGNAT
+     * refunds for other handles on the same address. */
+    {
+        static const uint8_t H1[] = "dev-one";
+        static const uint8_t H2[] = "dev-two";
+        ratelimit_init(&r, rt, RATELIMIT_ENTRIES, 1u, 10u, 10000u, 8u, 1000u);
+        CHECK(ratelimit_admit(&r, &a, 1000u) == RATELIMIT_ALLOW, "hrefund: canary admit");
+        for (uint32_t i = 0; i < RATELIMIT_HANDLE_REFUND_MAX; i++) {
+            ratelimit_refund_for(&r, &a, H1, sizeof H1 - 1u, 1000u);
+        }
+        CHECK(r.refunded == RATELIMIT_HANDLE_REFUND_MAX && r.refund_capped == 0u,
+              "hrefund: 32 refunds for one handle succeed in a 10 s window");
+        ratelimit_refund_for(&r, &a, H1, sizeof H1 - 1u, 1000u);
+        CHECK(r.refunded == RATELIMIT_HANDLE_REFUND_MAX && r.refund_capped == 1u,
+              "hrefund: the 33rd refund for that handle within 10 s is capped");
+        ratelimit_refund_for(&r, &a, H2, sizeof H2 - 1u, 1000u);
+        CHECK(r.refunded == RATELIMIT_HANDLE_REFUND_MAX + 1u && r.refund_capped == 1u,
+              "hrefund: a different handle on the same address is still refunded (CGNAT)");
+        ratelimit_refund_for(&r, &a, H1, sizeof H1 - 1u, 1000u + RATELIMIT_HANDLE_REFUND_WINDOW_MS);
+        CHECK(r.refunded == RATELIMIT_HANDLE_REFUND_MAX + 2u,
+              "hrefund: after 10 s the capped handle can refund again");
+        ratelimit_refund_for(&r, &a, NULL, 0u, 1000u + RATELIMIT_HANDLE_REFUND_WINDOW_MS);
+        CHECK(r.refunded == RATELIMIT_HANDLE_REFUND_MAX + 2u,
+              "hrefund: NULL/empty handle is ignored");
+    }
+
+    /* B-08: backward-shift sweep returns expired idle entries to key_len==0. */
+    {
+        ratelimit_init(&r, rt, RATELIMIT_ENTRIES, 5u, 10u, 10000u, 4u, 0u);
+        authd_addr_t c = { 4u, { 10u, 8u, 0u, 0u } };
+        size_t added = 0u;
+        for (size_t i = 0; i < RATELIMIT_ENTRIES; i++) {
+            c.addr[2] = (uint8_t)(i >> 8);
+            c.addr[3] = (uint8_t)i;
+            if (ratelimit_admit(&r, &c, 0u) == RATELIMIT_ALLOW) {
+                added++;
+                ratelimit_release(&r, &c);
+            }
+        }
+        CHECK(added == RATELIMIT_ENTRIES, "sweep: filled all 1024 entries at t=0");
+        authd_addr_t fresh = { 4u, { 192u, 0u, 2u, 1u } };
+        CHECK(ratelimit_admit(&r, &fresh, 60000u) == RATELIMIT_ALLOW,
+              "sweep: admitting a new address after expiry triggers cleanup");
+        size_t empty = 0u;
+        for (size_t i = 0; i < RATELIMIT_ENTRIES; i++) {
+            if (rt[i].key_len == 0u) { empty++; }
+        }
+        CHECK(empty >= RATELIMIT_ENTRIES - 1u,
+              "sweep: expired idle entries were returned to key_len == 0 (O(1) lookup restored)");
+    }
+
+    /* Regression: 100%-full table with mixed live (conns > 0) and expired
+     * entries plus first_rec overwrites must keep every live entry reachable
+     * across ratelimit_sweep() (V4-385 Checker Defect 1). */
+    {
+        ratelimit_init(&r, rt, RATELIMIT_ENTRIES, 5u, 10u, 10000u, 4u, 0u);
+        authd_addr_t c = { 4u, { 10u, 12u, 0u, 0u } };
+        for (size_t i = 0; i < RATELIMIT_ENTRIES; i++) {
+            c.addr[2] = (uint8_t)(i >> 8);
+            c.addr[3] = (uint8_t)i;
+            (void)ratelimit_admit(&r, &c, 0u);
+            if ((i & 1u) != 0u) {
+                ratelimit_release(&r, &c);   /* odd entries expire at t=60000 */
+            }
+        }
+        /* Trigger first_rec overwrites on the full table at t=60000. */
+        authd_addr_t rep = { 4u, { 198u, 18u, 0u, 0u } };
+        for (size_t j = 0; j < 64u; j++) {
+            rep.addr[3] = (uint8_t)j;
+            (void)ratelimit_admit(&r, &rep, 60000u);
+        }
+        ratelimit_sweep(&r, 60000u);
+        size_t lost_live = 0u, lost_rep = 0u;
+        for (size_t i = 0; i < RATELIMIT_ENTRIES; i += 2u) {
+            c.addr[2] = (uint8_t)(i >> 8);
+            c.addr[3] = (uint8_t)i;
+            if (ratelimit_conns(&r, &c) != 1u) { lost_live++; }
+        }
+        for (size_t j = 0; j < 64u; j++) {
+            rep.addr[3] = (uint8_t)j;
+            if (ratelimit_conns(&r, &rep) != 1u) { lost_rep++; }
+        }
+        CHECK(lost_live == 0u && lost_rep == 0u,
+              "sweep: on a 100%-full table with first_rec overwrites, every live entry remains reachable after sweep");
+    }
 }
 
 /* --------------------------------------- the limiter, through the real loop */
@@ -2163,6 +2284,101 @@ static void test_one_request_v287(void)
           "upgrade: one bare `state` is the empty state, as URLSearchParams reads it (F478)");
 }
 
+/* B-07 / F913: high-rate network WARN events throttle to 1 line per second
+ * while every refusal is still counted. */
+static void test_v385_warn_throttle(void)
+{
+    static h_daemon_t d;
+    CHECK(h_start_ex(&d, g_dir, "v385_warn.sqlite3", 0, 1) == 0,
+          "v385 warn: daemon starts with proxy_v2");
+    mldsa_keypair_t kp;
+    CHECK(mldsa_keypair_generate(&kp) == 0, "v385 warn: key");
+    enroll_direct(&d, HANDLE1, sizeof HANDLE1, &kp);
+    ratelimit_init(&d.rl, d.rl_table, RATELIMIT_ENTRIES, 1u, 1u, 10000u, 8u, d.app.now_ms);
+
+    char *lb = NULL;
+    size_t ll = 0;
+    FILE *lf = open_memstream(&lb, &ll);
+    CHECK(lf != NULL, "v385 warn: capture log");
+    authd_log_init(lf, AUTHD_LOG_WARN);
+
+    authd_slot_t s;
+    memset(&s, 0, sizeof s);
+    s.kind = SLOT_KIND_PROTO;
+    s.index = 0u;
+    conn_io_reset(&s.io);
+    conn_io_set_mode(&s.io, CONN_IO_MODE_WS);
+    s.io.proxy.addr.family = 0u;
+
+    /* refused-no-client-address */
+    d.app.now_ms = 1000u;
+    for (int i = 0; i < 4; i++) { (void)authd_conn_on_addr(&d.app, &s); }
+    d.app.now_ms = 2000u;
+    (void)authd_conn_on_addr(&d.app, &s);
+    fflush(lf);
+    CHECK(d.app.refused_no_address == 5u && count_of(lb, "event=refused-no-client-address") == 2u,
+          "v385 warn: refused-no-client-address throttles to 1/s while counting all 5 (B-07)");
+
+    /* refused-rate-limited */
+    s.io.proxy.addr.family = 4u;
+    s.io.proxy.addr.addr[0] = 203u; s.io.proxy.addr.addr[1] = 0u;
+    s.io.proxy.addr.addr[2] = 113u; s.io.proxy.addr.addr[3] = 9u;
+    d.app.now_ms = 3000u;
+    CHECK(authd_conn_on_addr(&d.app, &s) == EV_ACTION_CONTINUE, "v385 warn: first rate admit");
+    s.addr_admitted = 0;
+    for (int i = 0; i < 4; i++) { (void)authd_conn_on_addr(&d.app, &s); }
+    d.app.now_ms = 4000u;
+    (void)authd_conn_on_addr(&d.app, &s);
+    fflush(lf);
+    CHECK(d.app.refused_rate == 5u && count_of(lb, "event=refused-rate-limited") == 2u,
+          "v385 warn: refused-rate-limited throttles to 1/s while counting all 5 (B-07)");
+
+    /* server-hello-failed detail=ledger-full */
+    for (size_t i = 0; i < d.nslots; i++) {
+        uint8_t hsid[WIRE_HANDSHAKE_ID_LEN];
+        uint8_t dig[HANDSHAKE_TRANSCRIPT_HASH_BYTES];
+        memset(hsid, (int)(i + 1u), sizeof hsid);
+        memset(dig, 0xaa, sizeof dig);
+        (void)handshake_pending_insert(&d.pending, hsid, dig);
+    }
+    keystore_t ks;
+    keystore_init(&ks);
+    CHECK(keystore_add(&ks, H_SERVER_ID, sizeof H_SERVER_ID, d.server_kp.public_key) == KEYSTORE_OK,
+          "v385 warn: pin server key");
+    uint8_t ch[AUTHD_FRAME_MAX];
+    size_t ch_len = 0;
+    handshake_ctx_t cli;
+    memset(&cli, 0, sizeof cli);
+    d.app.now_ms = 5000u;
+    const uint64_t hf0 = d.app.handshakes_failed;
+    if (handshake_initiator_init(&cli, HANDLE1, sizeof HANDLE1, &kp, &ks,
+                                 H_SERVER_ID, sizeof H_SERVER_ID) == HANDSHAKE_OK &&
+        handshake_initiator_create_client_hello(&cli, ch, sizeof ch, &ch_len) == HANDSHAKE_OK) {
+        for (int i = 0; i < 3; i++) {
+            authd_conn_bind(&d.app, &s);
+            (void)authd_conn_on_frame(&d.app, &s, ch, ch_len);
+            authd_conn_on_close(&d.app, &s);
+        }
+        d.app.now_ms = 6000u;
+        authd_conn_bind(&d.app, &s);
+        (void)authd_conn_on_frame(&d.app, &s, ch, ch_len);
+        authd_conn_on_close(&d.app, &s);
+    }
+    handshake_ctx_wipe(&cli);
+    keystore_wipe(&ks);
+    fflush(lf);
+    CHECK(d.app.handshakes_failed == hf0 + 4u &&
+          count_of(lb, "event=server-hello-failed") == 2u &&
+          count_of(lb, "detail=ledger-full") == 2u,
+          "v385 warn: server-hello-failed ledger-full throttles to 1/s while counting all 4 (B-07)");
+
+    authd_log_init(stderr, AUTHD_LOG_ERROR);
+    if (lf != NULL) { fclose(lf); }
+    free(lb);
+    mldsa_keypair_free(&kp);
+    h_stop(&d);
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -2186,6 +2402,7 @@ int main(void)
     test_proxy_pipeline();
     test_login_over_ws();
     test_ratelimit();
+    test_v385_warn_throttle();
     test_proxy_through_loop();
     test_proxy_uid_allowlist();
     test_listener_modes();

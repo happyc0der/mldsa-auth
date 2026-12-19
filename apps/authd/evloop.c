@@ -220,13 +220,16 @@ void evloop_close_slot(evloop_t *ev, authd_slot_t *s)
     s->is_admin = 0;
     s->addr_settled = 0;
     s->addr_admitted = 0;
+    const int was_tcp = s->from_tcp;
+    s->from_tcp = 0;
     s->established = 0;
     s->peer.uid = (uid_t)-1;
     s->peer.pid = 0;
     if (local) {
         if (ev->local_in_use > 0u) { ev->local_in_use--; }
-    } else if (ev->in_use > 0u) {
-        ev->in_use--;
+    } else {
+        if (was_tcp && ev->tcp_in_use > 0u) { ev->tcp_in_use--; }
+        if (ev->in_use > 0u) { ev->in_use--; }
     }
 }
 
@@ -291,7 +294,31 @@ static authd_slot_t *take_slot_for(evloop_t *ev, size_t li)
 {
     const slot_kind_t kind = ev->listen_kind[li];
     authd_slot_t *s = take_slot(ev, kind);
-    if (s == NULL || kind != SLOT_KIND_LOCAL || ev->listen_is_admin[li] || ev->n_local_slots < 2u) {
+    if (s == NULL) {
+        return NULL;
+    }
+    /* B-04 / F309: when a WebSocket (proxy-facing) listener is registered,
+     * cap concurrent loopback TCP slots at max(1, min(16, slot_cap / 4)) so
+     * local unprivileged processes cannot starve proxied browser logins. */
+    if (kind == SLOT_KIND_PROTO && !ev->listen_ws[li]) {
+        int has_ws = 0;
+        for (size_t i = 0; i < ev->n_listeners; i++) {
+            if (ev->listen_kind[i] == SLOT_KIND_PROTO && ev->listen_ws[i] && ev->listen_fd[i] >= 0) {
+                has_ws = 1;
+                break;
+            }
+        }
+        if (has_ws) {
+            size_t tcp_cap = ev->slot_cap / 4u;
+            if (tcp_cap > 16u) { tcp_cap = 16u; }
+            if (tcp_cap == 0u) { tcp_cap = 1u; }
+            if (ev->tcp_in_use >= tcp_cap) {
+                return NULL;
+            }
+        }
+        return s;
+    }
+    if (kind != SLOT_KIND_LOCAL || ev->listen_is_admin[li] || ev->n_local_slots < 2u) {
         return s;
     }
     int has_admin = 0;
@@ -411,7 +438,12 @@ static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
              * for the peer, and nothing is allocated. */
             (void)close(cfd);
             ev->refused_no_slot++;
-            authd_log_event(AUTHD_LOG_WARN, "accept-refused-no-slot");
+            if (!ev->refused_no_slot_logged || now_ms < ev->refused_no_slot_log_ms ||
+                now_ms - ev->refused_no_slot_log_ms >= (uint64_t)EVLOOP_REFUSE_LOG_MS) {
+                ev->refused_no_slot_logged = 1;
+                ev->refused_no_slot_log_ms = now_ms;
+                authd_log_event(AUTHD_LOG_WARN, "accept-refused-no-slot");
+            }
             continue;
         }
         conn_io_reset(&s->io);
@@ -422,6 +454,7 @@ static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
         ev->last_accept_li = li;   /* F307 */
         s->addr_settled = 0;
         s->addr_admitted = 0;
+        s->from_tcp = (kind == SLOT_KIND_PROTO && !ev->listen_ws[li]) ? 1 : 0;
         s->kind = kind;
         s->state = SLOT_ACTIVE;
         s->opened_ms = now_ms;
@@ -440,6 +473,7 @@ static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
             s->deadline_ms = (ev->handshake_timeout_ms > 0u)
                                  ? now_ms + (uint64_t)ev->handshake_timeout_ms
                                  : 0u;
+            if (s->from_tcp) { ev->tcp_in_use++; }
             ev->in_use++;
             ev->accepted++;
             authd_log_slot(AUTHD_LOG_INFO, "accepted", s->index);
@@ -667,6 +701,17 @@ int evloop_wait_ms(const evloop_t *ev, uint64_t now_ms, int cap_ms)
             }
         }
     }
+    /* B-10: wake when a paused listener's accept_retry_ms backoff ends. */
+    if (!ev->stopping) {
+        for (size_t i = 0; i < ev->n_listeners; i++) {
+            if (ev->listen_fd[i] >= 0 && ev->accept_retry_ms[i] != 0u) {
+                const uint64_t left = (ev->accept_retry_ms[i] > now_ms) ? ev->accept_retry_ms[i] - now_ms : 0u;
+                if (left < wait) {
+                    wait = left;
+                }
+            }
+        }
+    }
     return (int)wait;
 }
 
@@ -694,6 +739,9 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
                  * (F282): it stays readable, and polling it would spin. */
                 const int local_full = ev->listen_kind[i] == SLOT_KIND_LOCAL &&
                                        take_slot_for(ev, i) == NULL;   /* F421: per listener */
+                if (ev->accept_retry_ms[i] != 0u && now_ms >= ev->accept_retry_ms[i]) {
+                    ev->accept_retry_ms[i] = 0u;
+                }
                 all[npfd].events = (now_ms < ev->accept_retry_ms[i] || local_full) ? 0 : POLLIN;
                 all[npfd].revents = 0;
                 npfd++;

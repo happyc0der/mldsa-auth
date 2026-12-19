@@ -45,6 +45,8 @@
 /* Req 5's ceiling, not a value chosen below it by accident: a login code
  * expires in AT MOST 60 seconds. */
 #define AUTHD_LOGIN_CODE_TTL_S 60u
+/* B-07 / F913: interval throttle for high-rate network WARN events. */
+#define AUTHD_CONN_WARN_LOG_MS 1000u
 
 typedef enum {
     CONN_STAGE_FREE = 0,
@@ -205,6 +207,13 @@ typedef struct {
     uint64_t swept_tokens;
     uint64_t swept_codes;
     uint64_t swept_tickets;
+    /* B-07 / F913: per-event WARN log throttle timestamps. */
+    int      log_no_addr_seen;
+    uint64_t log_no_addr_ms;
+    int      log_rate_seen;
+    uint64_t log_rate_ms;
+    int      log_ledger_seen;
+    uint64_t log_ledger_ms;
 } authd_app_t;
 
 /* THE PIN'S TIME FLOOR (V4-67, audit F135, spec 7.3). Resolving the pin is a

@@ -17,6 +17,7 @@
 [Unit]
 Description=mldsa-authd audit chain verification
 Documentation=https://github.com/happyc0der/mldsa-auth
+RequiresMountsFor=/var/lib/mldsa-authd
 
 [Service]
 Type=oneshot

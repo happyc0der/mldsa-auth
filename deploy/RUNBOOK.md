@@ -6,8 +6,9 @@ through an SSH tunnel. One host, systemd, root available for the install.
 people enrolling and logging in from a browser, phones included, through your
 site behind the TLS proxy. Do Part I first; Part II only adds to it.
 
-**This runbook is rehearsed on every push.** CI's `rehearse` job takes a fresh
-Ubuntu 26.04 host with systemd, runs every command block in steps 1–16 and 19–24 below
+**This runbook is rehearsed on every push.** CI's `rehearse` job runs on
+Ubuntu 24.04 and Ubuntu 26.04 hosts with systemd, executes every command block
+in steps 1–16 and 19–24 below
 **as written** (`tools/rehearse_runbook.py`), and checks what each step says it
 prints: a real operator login, a verified audit chain, the site's code
 exchange reaching the daemon, and a journal with no plain identifier or
@@ -27,18 +28,30 @@ from a silence.
 - A Linux host with systemd ≥ 250 (`systemd-analyze --version`) and root.
 - A TLS proxy. Caddy is what `deploy/Caddyfile.example` is written and tested
   for; anything that speaks **PROXY protocol v2 to a Unix upstream** works.
-  **Caddy 2.7 or later**: `proxy_protocol` in an upstream transport is new in
-  2.7. A distribution's own package can be older — Ubuntu 26.04 ships 2.6.2,
+  **Caddy 2.10 or later (built with Go 1.24 or later)** for post-quantum
+  `X25519MLKEM768` TLS 1.3 key exchange (recovery codes cross TLS; `proxy_protocol`
+  in an upstream transport was added in 2.7, so older Caddy 2.7–2.9 builds parse
+  this file without enabling `X25519MLKEM768`). A distribution's own package can be older — Ubuntu 26.04 ships 2.6.2,
   whose `caddy validate` refuses this Caddyfile with `unrecognized
   subdirective proxy_protocol` (V4-99) — so install from Caddy's own apt
   repository (caddyserver.com/docs/install), which also creates the `caddy`
   user and unit the steps below assume. CI tests 2.10.2.
+- A **synchronized UTC clock** (`chrony` or `systemd-timesyncd`): verify
+  `timedatectl status` reports `System clock synchronized: yes`. The daemon's
+  unit waits for `time-sync.target`, because login code, token, ticket, and
+  recovery lockout expiry timestamps all rely on the wall clock (spec §12).
+- **Host firewall**: expose only TCP 80/443 and SSH externally. Never expose
+  TCP 9080 (site app), TCP 8443 (optional loopback tunnel listener), or TCP 2019
+  (Caddy admin API, disabled in `deploy/Caddyfile.example`).
 - A build host — the same machine is fine — with these packages (V4-302,
   F518; the CI runners have them preinstalled, so nothing there notices one
   missing): `cmake` (3.20 or later) `gcc` (or `clang`) `make` `git` `file`
-  `binutils` `curl` `ca-certificates` `openssl` `python3`, and `nodejs` for
+  `binutils` `curl` `ca-certificates` `openssl` `python3`, and a supported
+  **Node.js LTS** (20, 22, or 24 — not Ubuntu 24.04's EOL Node 18 package) for
   Part II's site. On Ubuntu: `sudo apt-get install cmake gcc make git file
-  binutils curl ca-certificates openssl python3 nodejs`. A build path with
+  binutils curl ca-certificates openssl python3 nodejs` (on Ubuntu 24.04,
+  install Node.js 20/22/24 LTS from NodeSource or official binaries instead of
+  the distro `nodejs` package). A build path with
   spaces works: libsodium, whose libtool cannot handle them, is then built
   under `$TMPDIR` or `~/.cache/mldsa-auth` instead (V4-302 corrected this
   sentence, which said such a path could not build).
@@ -196,7 +209,14 @@ sudo shred -u /var/lib/mldsa-authd/pass
 
 Where the host has a TPM, `systemd-creds` binds the credential to it, and in
 every case to this host: `passphrase.cred` opens nowhere else, which is why
-the line you printed above is the copy that matters.
+the line you printed above is the copy that matters. Note three operational
+details (DEPLOY-18): (1) run `systemd-creds encrypt` under `umask 077` (or keep
+`passphrase.cred` inside a root-only `0700` directory such as
+`/etc/credstore.encrypted/`); (2) `shred -u` does not guarantee erasure on SSDs,
+copy-on-write filesystems, or journaled disks — stage `pass` on `tmpfs` if
+disk remanence matters; and (3) firmware/kernel/PCR updates can make a
+TPM-bound credential unreadable, in which case you recover from the offline
+base64 copy printed above (`step 24`).
 
 ## 7. Configure
 
@@ -253,12 +273,21 @@ table is for x86_64's 4 KiB pages. **On arm64, check the page first:** a 16 KiB
 page needs four times these figures and a 64 KiB page sixteen times, so the
 default 256 slots need `LimitMEMLOCK=64M` or `256M` there.
 
-| `max_slots` | required | set `LimitMEMLOCK` to at least |
-|---|---|---|
-| 256 (default) | 10 MiB | 32M |
-| 1024 | 40 MiB | 64M |
-| 2048 | 80 MiB | 128M |
-| 4096 (ceiling) | 160 MiB | 256M |
+| `max_slots` | x86_64 4 KiB | arm64 16 KiB | arm64 64 KiB |
+|---|---|---|---|
+| 256 (default) | 10 MiB (`32M`) | 40 MiB (`64M`) | 160 MiB (`256M`) |
+| 1024 | 40 MiB (`64M`) | 160 MiB (`256M`) | 640 MiB (`768M`) |
+| 2048 | 80 MiB (`128M`) | 320 MiB (`384M`) | 1280 MiB (`1536M`) |
+| 4096 (ceiling) | 160 MiB (`256M`) | 640 MiB (`768M`) | 2560 MiB (`3G`) |
+
+To override `LimitMEMLOCK` without editing the installed unit file (for
+example on an arm64 kernel with 16 KiB or 64 KiB pages, DEPLOY-07), use a
+systemd drop-in (`sudo systemctl edit mldsa-authd`):
+
+```text
+[Service]
+LimitMEMLOCK=64M
+```
 
 ## 9. Start it
 
@@ -292,15 +321,15 @@ that and restart. Until then the daemon holds fewer connections than
 rest with `accept-refused-no-slot`; `authd_admin` keeps working.
 
 **If it does not start because the configuration, the key or the passphrase
-is refused** (exit 3), the unit does not show as failed. `Restart=on-failure`
-starts it again every two seconds, so `systemctl is-active` says `activating`,
-`systemctl status` says `activating (auto-restart)`, and `systemctl --failed`
-does **not** list it (measured: five restarts in twelve seconds, on both
-Ubuntu releases the rehearsal runs on). The reason is in the journal each
-time, from `--check-config` or from the daemon:
-`journalctl -u mldsa-authd -n 20`. Fix the file and `systemctl restart`;
-nothing else stops the loop. A monitor that watches for failed units will
-not see this one: watch `is-active`, or `NRestarts`.
+is refused** (exit 3), the unit bounds restarts with `StartLimitIntervalSec=120`
+and `StartLimitBurst=5` (since V4-385, F273/DEPLOY-04): after five failed
+attempts it enters state `failed` and appears in `systemctl --failed`. Read the
+reason in `journalctl -u mldsa-authd -n 20`, fix the file, run
+`sudo systemctl reset-failed mldsa-authd`, and start it again. Also confirm
+`timedatectl status` reports `System clock synchronized: yes` (DEPLOY-06) and
+that `journalctl -u mldsa-authd` shows `event=memlock-limit` at `info` rather
+than `warn` (on arm64 16/64 KiB kernels, raise `LimitMEMLOCK` via step 8's
+drop-in).
 
 **`event=store-created` must not be there.** Step 5's `init` made the store,
 so a daemon that says it created one — the journal also has
@@ -331,7 +360,12 @@ by Caddy (a native `authd_client` sends no Origin and is not affected).
 
 `restart`, not `reload`: a reload keeps the process, and with it the groups it
 started with, so Caddy would not yet be in `mldsa-authd` (step 4) and could
-not reach the socket.
+not reach the socket. `deploy/Caddyfile.example` also sets `admin off`
+(DEPLOY-01), disabling Caddy's unauthenticated `127.0.0.1:2019` admin API —
+so `systemctl restart caddy` is required after every Caddyfile edit, and
+`127.0.0.1:2019` should refuse connections. Confirm post-quantum TLS
+(`X25519MLKEM768`) with step 17's `openssl s_client` check after bringing TLS
+up (DEPLOY-09).
 
 `proxy_protocol v2` in the upstream transport is load-bearing: without it the
 daemon has no client address and refuses every connection (Req 12).
@@ -360,9 +394,10 @@ sudo authd_admin enroll-operator \
 
 The command prints the fingerprint of the key it is about to enrol. A `.pub`
 file that travelled is not signed by anything, so compare that value with the
-one from your own copy on the laptop (`tail -c 1952 <handle>.pub | sha256sum`),
+one from your own copy on the laptop (`tail -c 1952 <handle>.pub | sha256sum`,
+or `shasum -a 256` on macOS),
 or pass yours as `--expect-fp` and a different key is not sent (since V4-380;
-§21 has the whole procedure).
+step 21 has the whole procedure).
 
 **Enrol operators before the site opens sign-up.** An account's role is fixed
 when the account is made, and no command removes an account or changes its
@@ -548,9 +583,15 @@ sudo authd_admin audit-tail --socket /run/mldsa-authd/admin.sock --n 24
 sudo authd_admin list-users --socket /run/mldsa-authd/admin.sock
 ```
 
-Every `revoke-device`, `disable-user` and rotation since the backup has to be
-done again after the restore (steps 19 and 20), before the service is
-reachable from outside if any of them was for a stolen key.
+Every `revoke-device` and `disable-user` since the backup has to be done again
+after the restore (steps 20 and 21), before the service is reachable from
+outside if any of them was for a stolen key. For a device that rotated away
+from a stolen or superseded key after the backup, do **not** try to rotate
+again (its old secret key is already overwritten): run `revoke-device` (step
+21) and enrol a fresh key (step 11 for an operator, step 21 for a user).
+Note that `audit-tail --n 24` returns **at most 24 events** (F872): if more
+than 24 events occurred since the backup, older revocations, disables, and
+rotations are silently omitted — consult your off-host logs and records too.
 
 Then stop the service, move the old store and its write-ahead log aside, put
 the backup in place and start it. The block does nothing while an earlier
@@ -623,6 +664,11 @@ it; keep the two apart. The store backups are not encrypted: they hold user
 ids, device labels and public keys — personal data, though no secret that
 logs anyone in (tokens and codes are stored hashed). Take a new copy after
 every backup you want to keep, and after step 23, which replaces `server.ek`.
+Delete `/root/mldsa-authd-offhost` once you have verified the off-host copy
+(DEPLOY-10). For automated daily local backups and 14-day retention pruning,
+see `deploy/mldsa-authd-backup.service.example` and
+`deploy/mldsa-authd-backup.timer.example` (you still need to ship copies off
+this host).
 Step 24 is the way back.
 
 ---
@@ -689,7 +735,7 @@ drive in a real browser. Use it, or hold your own site to the same nine rules:
    says who logged in, not who may still act: `VERIFY` the session's token
    before anything that needs a logged-in person, and end the session when
    the daemon refuses it. You may remember a good answer for at most 30
-   seconds (spec §8). Without this, step 20's "stops logging in at once" is
+   seconds (spec §10.3). Without this, step 20's "stops logging in at once" is
    true of new logins only, and a disabled user keeps the session they have.
    The reference site asks at `/api/me`, and each of its actions is itself
    a request to the daemon; what
@@ -720,7 +766,9 @@ daemon's copy, the site stops at start with `EACCES … server.pub` (V4-99).
 `server.pub` is public — every client pins it — so a world-readable copy is
 fine; the invite is a secret, so its directory is the site user's alone.
 
-It prints `{"port":9080}`. Run it under your process manager. Keep the layout:
+It prints `{"port":9080}`. Run it under your process manager — an example
+hardened unit is provided at `deploy/mldsa-site.service.example` (DEPLOY-10).
+Keep the layout:
 the server finds `web/` two directories above itself, as it does in the
 repository. It stops at start, naming the word, on any flag it does not know,
 a flag given twice or without its value, and a missing `--authd-site`,
@@ -949,13 +997,24 @@ the daemon retires it when it acknowledges the rotation, so a copy of the old
 **That is all a plain rotation ends.** A token the old key obtained stays
 valid until it expires, a login code not yet exchanged still becomes a token,
 and recovery codes minted while the old key worked still recover the account
-onto a new device. If a copy of the old key may be in someone else's hands,
-rotate with `--key-leaked` added to the command above (since V4-377): the
-daemon then ends this device's tokens and unexchanged login codes and the
-user's unused recovery codes with the old key. Log in again afterwards and
-mint new recovery codes. Revoking the device (step 21) ends the same things
-and the device with them. The browser's account page rotates without that
-flag: for a browser key that may have leaked, revoke the device.
+onto a new device. If a copy of the old key may be in someone else's hands, rotate with
+`--key-leaked` added to the command above (since V4-377; hardened in V4-384):
+the daemon then ends this device's tokens and unexchanged login codes,
+invalidates the user's unused recovery codes **and** pending 10-minute
+`enroll_tickets`, and closes concurrent sessions on that handle. Log in again
+afterwards, check `list-devices` and `audit-tail` for any device you do not
+recognise, and mint new recovery codes.
+
+`revoke-device` alone intentionally leaves existing `enroll_tickets` valid
+for up to 10 minutes (F173), and revoking a user's only device ends all of
+their recovery codes (locking them out until operator `recovery-issue`). For a
+suspected leaked browser key (the browser page rotates without
+`--key-leaked`) or a stolen device: run `disable-user` first (which spends
+tokens, login codes, and `enroll_tickets` and closes sessions), inspect
+`list-devices` and `audit-tail` for attacker-enrolled secondary devices,
+`revoke-device` the compromised handle(s), `enable-user`, and issue a
+recovery code (step 21) if the user has no remaining device (DEPLOY-02,
+DEC3-13).
 
 A rotation
 interrupted between the two (the laptop sleeps, the tunnel drops) is finished
@@ -1054,8 +1113,8 @@ sudo authd_admin enable-user --socket /run/mldsa-authd/admin.sock --user you
 
 The user's devices log in again: enabling a user re-enables every device
 they had. If a device itself was lost, **revoke it first, then enable**.
-`authd_admin list-devices` shows the user's handles, and
-`authd_admin revoke-device --socket /run/mldsa-authd/admin.sock --handle HANDLE --reason lost-laptop`
+`sudo authd_admin list-devices` shows the user's handles, and
+`sudo authd_admin revoke-device --socket /run/mldsa-authd/admin.sock --handle HANDLE --reason lost-laptop`
 revokes one of them and leaves the others; for an operator's device it is the
 only way (spec §10.3). Nothing can be enrolled or recovered for a user while
 they are disabled (`user-disabled`), so the order is revoke, enable, and only
@@ -1080,11 +1139,12 @@ sudo authd_admin recovery-issue --socket /run/mldsa-authd/admin.sock --user USER
 
 The code is printed once, on standard output, and kept nowhere: pass it to the
 user over a channel you trust for it, and not one that keeps a copy you would
-not want kept. They open the site's recovery page, enter their name and the
+not want kept, and clear it from your terminal scrollback (DEPLOY-18). They open the site's recovery page, enter their name and the
 code, and the page enrols the browser. Issuing codes ends every code the user
 had before, as minting does. The audit row is `recovery-issue`, detail
 `issued-1`, under the user's name; it reads the same whether the site or you
-asked for the code.
+asked for the code. Note (DEPLOY-13): **no shipped client can redeem an
+operator recovery code** (use `enroll-operator` for a new operator device).
 
 **The command-line client.** They run `authd_client keygen` and send you the
 `.pub` file. A `.pub` file names its owner inside itself and nothing signs
@@ -1095,7 +1155,7 @@ made: you both compute
 tail -c 1952 HANDLE.pub | sha256sum
 ```
 
-and compare the 64 digits by voice or in person. Then
+(or `shasum -a 256` on macOS) and compare the 64 digits by voice or in person. Then
 
 ```bash
 sudo authd_admin enroll-device --socket /run/mldsa-authd/admin.sock \
@@ -1107,11 +1167,18 @@ with `--expect-fp` it sends nothing unless the file's key has that
 fingerprint (since V4-380; without the option the comparison is by eye). The
 daemon's `device-enrolled` audit line carries the same value as `fp=`.
 `enroll-device` is for accounts of role `user` (since V4-377); an operator's
-device is `enroll-operator`. It makes the account if there is none of that
-name, so look with `list-devices` first.
+device is `enroll-operator`. Since V4-384, `enroll-device` refuses a user with
+no devices unless `--create` is passed (to catch typos that would otherwise
+create an undeletable account). Inspect `list-devices` after recovery and
+revoke any handle you do not recognise (DEC3-15): a lost-device holder could
+have enrolled another device before revocation or redeemed a pre-existing
+ticket within 10 minutes (F173).
 
 Wrong recovery codes count toward a one-hour lock on recovery for that user,
-so tell them not to try the old ones.
+so tell them not to try the old ones. **Issuing a new code with
+`recovery-issue` does NOT clear an active lockout** (F436, open): if the user
+is already locked out after 5 wrong codes, the newly issued code answers
+`locked` on both sockets until the hour ends.
 
 **Whose commands these are.** The administrative socket is created mode 0600
 and owned by the daemon's user, so the only accounts that can connect to it
@@ -1146,7 +1213,12 @@ if sudo test -e /usr/local/lib/mldsa-authd-previous; then
 else
     sudo install -d -o root -g root -m 0755 /usr/local/lib/mldsa-authd-previous
     sudo cp -p /usr/local/bin/mldsa-authd /usr/local/bin/authd_admin /usr/local/bin/authd_client \
-         /etc/systemd/system/mldsa-authd.service /usr/local/lib/mldsa-authd-previous/
+         /etc/systemd/system/mldsa-authd.service \
+         /etc/systemd/system/mldsa-authd-audit.service \
+         /etc/systemd/system/mldsa-authd-audit.timer \
+         /etc/mldsa-authd/authd.conf \
+         /etc/caddy/Caddyfile \
+         /usr/local/lib/mldsa-authd-previous/
     sudo cp -a /opt/mldsa-site /usr/local/lib/mldsa-authd-previous/site
 fi
 ```
@@ -1159,6 +1231,7 @@ cd /opt/build/mldsa-auth
 git pull --ff-only
 cmake --build build-release -j"$(nproc)"
 tools/audit/check_hardening.sh build-release --require
+tools/check_backend_symbols.sh build-release
 sudo cmake --install build-release --prefix /usr/local --component mldsa-authd
 sudo diff -u /etc/systemd/system/mldsa-authd.service \
      /usr/local/share/mldsa-authd/mldsa-authd.service && echo "the unit is unchanged"
@@ -1191,8 +1264,16 @@ not made and the block says so; read what the check printed first (a
 `sudo` that could not run ends the same way, with its own message above).
 The new build is installed by then: the service goes on running the old
 one, and the next start, whenever it comes, will be the new build's. Mend
-the configuration, or put the old build back (below), before that. It checks
-less than the start does, as the operator and without the passphrase. It
+the configuration, or put the old build back (below), before that. Note: verify the pulled commit passed CI and nightly before building. On a
+production host where downtime matters, you can also run
+`build-release/apps/authd/authd_admin --check-config --config /etc/mldsa-authd/authd.conf`
+(as `mldsa-authd` if readable, or via `systemd-run`) before overwriting
+`/usr/local/bin/*`. If a rollback crosses a SQLite `schema_version` increase,
+restore the `-before-upgrade.sqlite3` backup from the start of this step
+alongside the previous binaries, units, `authd.conf`, and `Caddyfile`.
+
+It checks
+less than the start does, as root and without the passphrase. It
 is run only while the service is active: the passphrase is a credential
 systemd holds for a running unit (step 6), and with the service down the
 check would report that file missing from a configuration that is right.
@@ -1211,7 +1292,12 @@ sudo systemctl stop mldsa-authd
 P=/usr/local/lib/mldsa-authd-previous
 for b in mldsa-authd authd_admin authd_client; do sudo install -m 0755 "$P/$b" /usr/local/bin/$b; done
 sudo install -m 0644 "$P/mldsa-authd.service" /etc/systemd/system/mldsa-authd.service
+sudo install -m 0644 "$P/mldsa-authd-audit.service" /etc/systemd/system/mldsa-authd-audit.service
+sudo install -m 0644 "$P/mldsa-authd-audit.timer" /etc/systemd/system/mldsa-authd-audit.timer
+sudo install -o mldsa-authd -g mldsa-authd -m 0600 "$P/authd.conf" /etc/mldsa-authd/authd.conf
+sudo install -m 0644 "$P/Caddyfile" /etc/caddy/Caddyfile
 sudo systemctl daemon-reload
+sudo systemctl restart caddy
 sudo systemctl start mldsa-authd
 ```
 
@@ -1239,7 +1325,11 @@ process manager. **Every visitor is logged out when the site restarts**: its
 sessions are in its memory, not the daemon's store. A visitor in the middle
 of a recovery starts it again, with another recovery code. The `diff`
 against the example Caddyfile always shows your hostname; read the rest, and
-if the example has changed, apply the change and `sudo systemctl reload caddy`.
+if the example has changed, apply the change and `sudo systemctl restart caddy`
+(required because `admin off` disables live reload). If your build host used a
+restrictive umask, ensure `/opt/mldsa-site/web` and
+`/opt/mldsa-site/examples/site-node` are `0755` for directories and `0644` for
+files.
 
 When an existing device has logged in, a browser has logged in through the
 site and the journal shows nothing new at ERROR, the upgrade has worked:
@@ -1383,12 +1473,16 @@ What comes back is the store **as of that backup**:
 - A device that **rotated its key** after it (step 19) cannot log in: the
   store holds the old public key and the device holds only the new secret.
   Its login fails at `login-code`, and enrolling its current `.pub` under the
-  same handle is refused (`exists-different-key`). Make that device a new key
-  with `authd_client keygen` and enrol it as in step 11.
+  same handle is refused (`exists-different-key`). **If it rotated because its
+  key leaked, revoke the old handle first** (the restore re-activates the
+  leaked key and the device no longer holds it to rotate again). Make that
+  device a new key with `authd_client keygen` and enrol it as in step 11 (for
+  an operator) or with `authd_admin enroll-device` from step 21 (for a user).
 - Sessions and recovery codes are as they were at the backup.
 - **So is every revocation.** A device revoked, a user disabled, or a key
-  rotated away from after the backup is as it was before: revoke, disable
-  and rotate again (steps 19 and 20) before anything else. Step 12's
+  rotated away from after the backup is as it was before: revoke and disable
+  again (steps 20 and 21), and re-enrol any device that rotated away from a
+  compromised key, before anything else. Step 12's
   "Restoring" says how to list them.
 
 If the daemon does not start and says `audit-chain-corrupt`, the `server.ek`
@@ -1566,14 +1660,19 @@ Common ones, and what they actually are:
   refuses memory (`vm.overcommit_memory = 2`, or a `LimitAS=` added to the
   unit): give the daemon more memory or lower `max_slots`. systemd starts it
   again; connections in flight at that moment are lost.
-- **Journal lines worth an alert** (F449): `error event=local-internal` (a
-  local request the daemon failed to serve: a full disk, a locked store; a
-  refused BACKUP also writes one), `error event=store-read-failed` (enrolled
-  devices are refused as if unknown while it lasts), `server-hello-failed
+- **Journal lines and operational checks worth an alert** (F449, DEPLOY-10):
+  wire `OnFailure=` on `mldsa-authd.service` and `mldsa-authd-audit.service`
+  to your notifier, and alert on `NRestarts > 0`, `mldsa-authd-audit.service`
+  exit 1/3, `event=store-created`, `warn event=memlock-limit`,
+  `warn event=fd-limit`, `event=accept-failed`, `event=refused-rate-limited`,
+  `event=accept-refused-no-slot`, `error event=local-internal` (a local request
+  the daemon failed to serve: a full disk, a locked store; a refused BACKUP
+  also writes one), `error event=store-read-failed` (enrolled devices are
+  refused as if unknown while it lasts), `server-hello-failed
   detail=ledger-full` (raise `max_slots` or lower `handshake_timeout_ms`),
-  and `enroll-key-mismatch`, `enroll-recovery` and
-  `enroll-without-continuity`, which are what an attempt on an account looks
-  like.
+  `enroll-key-mismatch`, `enroll-recovery`, and `enroll-without-continuity`,
+  plus disk free space, backup age (> 36 h), and Certificate Transparency logs
+  for your domain.
 
 ## What this deployment does not do
 

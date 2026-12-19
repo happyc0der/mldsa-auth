@@ -508,6 +508,7 @@ ALLOW_NONZERO = {16: ["grep"], 23: ["grep"], 24: ["grep"]}
 # it holds) -> why. Every other block in a step must open with exactly
 # ```bash (V4-177, F251).
 NOT_COMMANDS = {
+    (8, "LimitMEMLOCK=64M"): "a systemd drop-in snippet for arm64 16 KiB pages (DEPLOY-07), not shell commands",
     (15, "log_identities = hashed"): "two configuration lines, quoted from authd.conf.example",
     (22, "P=/usr/local/lib/mldsa-authd-previous"): "the rollback, for an upgrade that did not start; "
                                                   "the rehearsal's upgrade starts (V4-275; rewritten in V4-291)",

@@ -1,0 +1,13 @@
+# Example daily timer for deploy/mldsa-authd-backup.service.example (DEPLOY-10).
+# NOT installed automatically by `cmake --install`.
+
+[Unit]
+Description=Run mldsa-authd store backup daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

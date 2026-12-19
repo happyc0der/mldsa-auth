@@ -1655,6 +1655,14 @@ static void test_deadline_due(void)
     CHECK(evloop_wait_ms(&ev, 1400u, 50) == 50, "due: and the cap when the cap is sooner (F728)");
     CHECK(evloop_wait_ms(&ev, 1500u, 1000) == 0 && evloop_wait_ms(&ev, 9000u, 1000) == 0,
           "due: and nothing once a deadline has passed (F728)");
+    /* B-10: evloop_wait_ms() clamps against active accept_retry_ms[], and
+     * evloop_run_once() clears it once now_ms >= accept_retry_ms[i]. */
+    ev.accept_retry_ms[0] = 1100u;
+    CHECK(evloop_wait_ms(&ev, 1000u, 1000) == 100 && evloop_wait_ms(&ev, 1100u, 1000) == 0,
+          "due: accept_retry_ms bounds evloop_wait_ms (B-10)");
+    (void)evloop_run_once(&ev, 0, 1100u);
+    CHECK(ev.accept_retry_ms[0] == 0u && evloop_wait_ms(&ev, 1000u, 1000) == 500,
+          "due: evloop_run_once clears accept_retry_ms when due, restoring normal wait (B-10)");
     /* Both deadlines are 100 ms past, and a third connection arrives. The
      * turn that accepts it must have the slots to give. */
     c[2] = dial(port);
@@ -2482,6 +2490,85 @@ static void test_wall_clock(void)
           "wall clock: a failed read keeps the last good time, advanced by the monotonic clock -- not -1, before every expiry (F515)");
     CHECK(authd_wall_next(1800000010, &last, &last_ms, 11000u) == 1800000010 && last == 1800000010 && last_ms == 11000u,
           "wall clock: the next good read replaces it");
+    /* B-09: monotonic regression or failure (0u) must not underflow. */
+    CHECK(authd_wall_next(-1, &last, &last_ms, 0u) == 1800000010 &&
+          authd_wall_next(-1, &last, &last_ms, 10999u) == 1800000010,
+          "wall clock: backward or zero monotonic clock returns last good unix time without underflow (B-09)");
+}
+
+/* B-04 / F309: loopback TCP listener is capped when a WS listener is present;
+ * B-07 / F913: accept-refused-no-slot is throttled to 1 WARN per 1000 ms. */
+static void test_v385_tcp_cap_and_refuse_throttle(void)
+{
+    enum { NSLOTS = 8 };
+    static authd_slot_t slots[NSLOTS];
+    evloop_t ev;
+    harness_t h;
+    int tfd = -1, wfd = -1;
+    uint16_t tport = 0, wport = 0;
+    int fds[4] = { -1, -1, -1, -1 };
+    memset(&h, 0, sizeof h);
+    CHECK(listener_open_loopback(0, 16, &tfd, &tport) == LISTENER_OK &&
+          listener_open_loopback(0, 16, &wfd, &wport) == LISTENER_OK,
+          "tcpcap: listeners");
+    CHECK(evloop_init(&ev, slots, NSLOTS, 10000u, 10000u, on_frame, on_close, &h) == 0 &&
+          evloop_add_listener(&ev, tfd, (uid_t)-1) == 0 &&
+          evloop_add_ws_listener(&ev, wfd, NULL, 0u, 0) == 0,
+          "tcpcap: init with TCP + WS listeners on 8 slots");
+
+    char *lb = NULL;
+    size_t ll = 0;
+    FILE *lf = open_memstream(&lb, &ll);
+    CHECK(lf != NULL, "tcpcap: log capture");
+    authd_log_init(lf, AUTHD_LOG_WARN);
+
+    fds[0] = dial(tport);
+    fds[1] = dial(tport);
+    (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == 2u);
+    CHECK(ev.in_use == 2u && ev.tcp_in_use == 2u,
+          "tcpcap: two TCP connections take tcp_cap (8 / 4 = 2)");
+
+    fds[2] = dial(tport);
+    (void)PUMP_UNTIL(&ev, 1000u, ev.refused_no_slot >= 1u);
+    fds[3] = dial(tport);
+    (void)PUMP_UNTIL(&ev, 1500u, ev.refused_no_slot >= 2u);
+    int wfd_c = dial(tport);
+    (void)PUMP_UNTIL(&ev, 2000u, ev.refused_no_slot >= 3u);
+    if (wfd_c >= 0) { (void)close(wfd_c); }
+    int ws_c = dial(wport);
+    (void)PUMP_UNTIL(&ev, 2000u, evloop_active(&ev) == 3u);
+    fflush(lf);
+    CHECK(ev.refused_no_slot == 3u && ev.tcp_in_use == 2u && ev.in_use == 3u,
+          "tcpcap: 3rd+ TCP refused while WS listener still accepts (B-04)");
+    size_t n_warn = 0u;
+    for (const char *p = lb; p != NULL && (p = strstr(p, "event=accept-refused-no-slot")) != NULL; p += 28u) {
+        n_warn++;
+    }
+    CHECK(n_warn == 2u, "tcpcap: accept-refused-no-slot throttled to 1/s (2 lines for 1000,1500,2000 ms) (B-07)");
+
+    authd_log_init(stderr, AUTHD_LOG_ERROR);
+    if (lf != NULL) { fclose(lf); }
+    free(lb);
+    for (int i = 0; i < 4; i++) { if (fds[i] >= 0) { (void)close(fds[i]); } }
+    if (ws_c >= 0) { (void)close(ws_c); }
+    evloop_close_all(&ev);
+    (void)close(tfd);
+    (void)close(wfd);
+
+    /* Control: TCP-only loop (no WS listener) accepts all 8 slots. */
+    int t2 = -1, cf[NSLOTS];
+    uint16_t p2 = 0;
+    CHECK(listener_open_loopback(0, 16, &t2, &p2) == LISTENER_OK &&
+          evloop_init(&ev, slots, NSLOTS, 10000u, 10000u, on_frame, on_close, &h) == 0 &&
+          evloop_add_listener(&ev, t2, (uid_t)-1) == 0,
+          "tcpcap: TCP-only loop init");
+    for (int i = 0; i < NSLOTS; i++) { cf[i] = dial(p2); }
+    (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == (size_t)NSLOTS);
+    CHECK(ev.in_use == (size_t)NSLOTS && ev.refused_no_slot == 0u,
+          "tcpcap: control TCP-only loop fills all 8 slots without cap");
+    for (int i = 0; i < NSLOTS; i++) { if (cf[i] >= 0) { (void)close(cf[i]); } }
+    evloop_close_all(&ev);
+    (void)close(t2);
 }
 
 int main(void)
@@ -2536,6 +2623,7 @@ int main(void)
     test_signal_ends_the_wait();
 
     test_wall_clock();
+    test_v385_tcp_cap_and_refuse_throttle();
     printf("%s: test_authd_evloop (%d checks)\n", g_fail ? "FAIL" : "PASS", g_checks);
     return g_fail ? 1 : 0;
 }

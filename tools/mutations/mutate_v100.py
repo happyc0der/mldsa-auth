@@ -24,18 +24,18 @@ MAIN = "apps/authd/authd_main.c"
 SDN = "apps/authd/sdnotify.c"
 
 M = {
-    "WD1": [(MAIN, "        if (wd_ms != 0u && app.now_ms - wd_last_ms >= (uint64_t)wd_ms) {\n",
-                   "        if (wd_ms != 0u && app.now_ms - wd_last_ms >= (uint64_t)wd_ms + 3600000u) { /* MUTATION WD1 */\n")],
+    "WD1": [(MAIN, "        if (wd_ms != 0u && wd_elapsed >= (uint64_t)wd_ms) {\n",
+                   "        if (wd_ms != 0u && wd_elapsed >= (uint64_t)wd_ms + 3600000u) { /* MUTATION WD1 */\n")],
     "WD2": [(SDN, "    if (parse_u64_strict(getenv(\"WATCHDOG_USEC\"), &usec) != 0 || usec == 0u) {\n        return 0u;\n",
                   "    if (parse_u64_strict(getenv(\"WATCHDOG_USEC\"), &usec) != 0 || usec == 0u) {\n        return AUTHD_SD_WATCHDOG_MAX_MS; /* MUTATION WD2 */\n")],
     "WD3": [(SDN, "        if (parse_u64_strict(pid, &want) != 0 || want != (uint64_t)getpid()) {\n",
                   "        if (parse_u64_strict(pid, &want) != 0) { /* MUTATION WD3 */\n")],
-    "WD4": [(MAIN, "                                                authd_sd_watchdog_wait_ms(wd_ms, app.now_ms - wd_last_ms, 1000));\n",
+    "WD4": [(MAIN, "                                                authd_sd_watchdog_wait_ms(wd_ms, wd_elapsed, 1000));\n",
                    "                                                1000); /* MUTATION WD4 */\n")],
     "WD5": [(SDN, "    uint64_t ms = usec / 4000u;\n",
                   "    uint64_t ms = usec / 1000u; /* MUTATION WD5 */\n")],
-    "WD6": [(MAIN, "        if (wd_ms != 0u && app.now_ms - wd_last_ms >= (uint64_t)wd_ms) {\n",
-                   "        if (app.now_ms - wd_last_ms >= (uint64_t)wd_ms) { /* MUTATION WD6 */\n")],
+    "WD6": [(MAIN, "        if (wd_ms != 0u && wd_elapsed >= (uint64_t)wd_ms) {\n",
+                   "        if (wd_elapsed >= (uint64_t)wd_ms) { /* MUTATION WD6 */\n")],
     "WD7": [(SDN, "        if (v > (UINT64_MAX - d) / 10u) {\n",
                   "        if (0 && v > (UINT64_MAX - d) / 10u) { /* MUTATION WD7 */\n")],
 }

@@ -1,0 +1,60 @@
+# Example hardened systemd unit for the reference Node site (DEPLOY-10).
+# NOT installed automatically by `cmake --install` (keeps the 8-file daemon
+# manifest unchanged). Adapt flags, paths, and user to your deployment.
+#
+# Install:
+#   sudo install -m 0644 deploy/mldsa-site.service.example /etc/systemd/system/mldsa-site.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now mldsa-site
+
+[Unit]
+Description=mldsa-auth reference site (Node.js)
+Documentation=https://github.com/happyc0der/mldsa-auth
+After=network.target mldsa-authd.service
+Wants=mldsa-authd.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+RequiresMountsFor=/opt/mldsa-site /etc/mldsa-site
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+# Requires the mldsa-authd group (created in RUNBOOK step 4) to traverse /run/mldsa-authd/.
+SupplementaryGroups=mldsa-authd
+ExecStart=/usr/bin/node /opt/mldsa-site/examples/site-node/server.mjs \
+    --authd-site /run/mldsa-authd/site.sock \
+    --server-id authd \
+    --server-pub /opt/mldsa-site/server.pub \
+    --module-dir /opt/mldsa-site/module \
+    --invite-file /etc/mldsa-site/invite \
+    --port 9080 --secure --trust-proxy
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+LimitCORE=0
+ProtectHostname=yes
+ProtectClock=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

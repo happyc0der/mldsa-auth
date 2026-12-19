@@ -150,8 +150,9 @@ static void on_line_timer(int sig)
  * second between arming and writing, which is the kind of host a stalled
  * journal is found on -- or on the first part of a line a terminal took in
  * two; either way nothing ended the write that then waited. It fires until
- * the line is done. setitimer() is async-signal-safe: the handler of a stop
- * signal calls this too. */
+ * the line is done. Note (B-11): setitimer() is a direct syscall on Linux and
+ * Darwin, though outside POSIX's formal async-signal-safe list; the stop
+ * signal handler calls this only while a line is already in flight. */
 /* F727 (V4-350): the line's timer is running. */
 static volatile sig_atomic_t g_timer_armed = 0;
 
@@ -216,8 +217,12 @@ static void line_begin(FILE *f)
 
 static void line_end(FILE *f)
 {
+    /* B-11: capture ferror() and errno before fflush(f), because fflush()
+     * returning 0 on an already-failed stream is permitted to clobber errno. */
+    const int pre_err = ferror(f);
+    const int pre_errno = errno;
     const int flushed = fflush(f);
-    const int why = errno;
+    const int why = (flushed != 0) ? errno : (pre_err ? pre_errno : errno);
     g_in_line = 0;
     if (g_stop_flag != NULL) {
         line_timer(0);

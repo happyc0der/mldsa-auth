@@ -1,0 +1,33 @@
+# Example daily online backup unit for mldsa-authd (DEPLOY-10).
+# NOT installed automatically by `cmake --install`.
+# Pair with deploy/mldsa-authd-backup.timer.example.
+#
+# Local backups protect against store corruption or accidental deletion, NOT
+# host loss: copy new files off this host (encrypted) to separate storage,
+# verify with `authd_admin audit-verify`, and delete any temporary staging
+# copy under /root/mldsa-authd-offhost/ after transfer completes.
+#
+# Install:
+#   sudo install -m 0644 deploy/mldsa-authd-backup.service.example /etc/systemd/system/mldsa-authd-backup.service
+#   sudo install -m 0644 deploy/mldsa-authd-backup.timer.example /etc/systemd/system/mldsa-authd-backup.timer
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now mldsa-authd-backup.timer
+
+[Unit]
+Description=mldsa-authd daily store backup and local retention prune
+Documentation=https://github.com/happyc0der/mldsa-auth
+After=mldsa-authd.service
+RequiresMountsFor=/var/lib/mldsa-authd
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/bin/sh -eu -c '\
+    umask 077; \
+    install -d -o mldsa-authd -g mldsa-authd -m 0700 /var/lib/mldsa-authd/backups; \
+    out="/var/lib/mldsa-authd/backups/$$(date -u +%%F-%%H%%M%%S).sqlite3"; \
+    /usr/local/bin/authd_admin backup --socket /run/mldsa-authd/admin.sock --path "$$out"; \
+    find /var/lib/mldsa-authd/backups -maxdepth 1 -type f -name "*.sqlite3" -mtime +14 -delete'
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
