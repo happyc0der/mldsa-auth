@@ -64,6 +64,7 @@ size_t pp_explain(pp_verdict_t v, const pp_report_t *report, char *out, size_t c
     case PP_TOO_SHORT: n = snprintf(out, cap, "too short (%u of %u characters)",
                                     (unsigned)cps, (unsigned)PP_MIN_CODE_POINTS); break;
     case PP_COMMON:    n = snprintf(out, cap, "a common password"); break;
+    case PP_CONTROL:   n = snprintf(out, cap, "contains a control character"); break;
     case PP_PREDICTABLE: {
         n = snprintf(out, cap, "too predictable (~%u bits", (unsigned)bits);
         const char *sep = ": ";
@@ -97,6 +98,7 @@ const char *pp_verdict_name(pp_verdict_t v)
     case PP_TOO_SHORT:   return "too-short";
     case PP_COMMON:      return "common";
     case PP_PREDICTABLE: return "predictable";
+    case PP_CONTROL:     return "control-character";
     }
     return "unknown";
 }
@@ -214,7 +216,7 @@ static int common_match_one(const uint32_t *cp, size_t n)
     size_t a = 0, b = n;
     int ascii = 1;
     for (size_t i = 0; i < n; i++) {
-        if (cp[i] > 0x7Eu) { ascii = 0; break; }
+        if (cp[i] < 0x20u || cp[i] > 0x7Eu) { ascii = 0; break; }
         w[i] = (char)fold(cp[i]);
     }
     w[ascii ? n : 0] = '\0';
@@ -311,8 +313,8 @@ static uint32_t word_estimate(const uint32_t *cp, size_t n, uint32_t per, uint32
      * so it was never found here and counted as eight characters. */
     char typed[PP_MAX_BYTES + 1u];
     for (size_t i = 0; i < n; i++) {
-        t[i] = (cp[i] < 0x80u) ? (char)unleet(fold(cp[i]), one) : '\x01';   /* never in the list */
-        typed[i] = (cp[i] < 0x80u) ? (char)fold(cp[i]) : '\x01';
+        t[i] = (cp[i] >= 0x20u && cp[i] < 0x7Fu) ? (char)unleet(fold(cp[i]), one) : '\x01';   /* never in the list */
+        typed[i] = (cp[i] >= 0x20u && cp[i] < 0x7Fu) ? (char)fold(cp[i]) : '\x01';
     }
     dp[0] = 0u;
     wd[0] = 0u;
@@ -372,6 +374,15 @@ pp_verdict_t pp_check(const uint8_t *pass, size_t len, pp_report_t *report)
     if ((size_t)n < PP_MIN_CODE_POINTS) {
         v = PP_TOO_SHORT;
         goto out;
+    }
+    /* Refuse ASCII control characters (0x00..0x1F, 0x7F) in new passphrases:
+     * they cannot be entered reliably at a terminal prompt and previously
+     * scored as C_OTHER (6.643 bits/char) or truncated C-string lookups. */
+    for (long i = 0; i < n; i++) {
+        if (cp[i] < 0x20u || cp[i] == 0x7Fu) {
+            v = PP_CONTROL;
+            goto out;
+        }
     }
     if (common_match(cp, (size_t)n)) {
         v = PP_COMMON;

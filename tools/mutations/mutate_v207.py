@@ -30,8 +30,8 @@ M = {
              '    if (path == NULL || expect == NULL || exposed == NULL) {\n        return KEYFILE_ERR_ARG;\n    }\n    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK); /* MUTATION SH3 */\n')],
     "SH4": [(KF, '    r = move_aside(path, 1, aside, aside_cap);\n',
              '    r = KEYFILE_OK; /* MUTATION SH4 */\n')],
-    "SH5": [(KF, '    if (hs != KEYFILE_OK) {\n        return hs;\n    }\n    char fresh[4096];\n',
-             '    if (0 && hs != KEYFILE_OK) { /* MUTATION SH5 */\n        return hs;\n    }\n    char fresh[4096];\n')],
+    "SH5": [(KF, '    if (hs != KEYFILE_OK) {\n        return hs;\n    }\n    char fresh[PATH_MAX + 64];\n',
+             '    if (0 && hs != KEYFILE_OK) { /* MUTATION SH5 */\n        return hs;\n    }\n    char fresh[PATH_MAX + 64];\n')],
     "SH6": [(CL, '    if (ps == KEYFILE_OK) {\n        return ps;\n    }\n    /* V4-373 (F838)',
              '    if (ps != KEYFILE_ERR_CHANGED) { /* MUTATION SH6 */\n        return ps;\n    }\n    /* V4-373 (F838)')],
     "SH7": [(CL, "    char aside[PATH_MAX];\n    aside[0] = '\\0';\n    const keyfile_status_t rs = sealed == NULL ? KEYFILE_ERR_ARG\n",
@@ -42,8 +42,8 @@ M = {
              '            const int held = 1; /* MUTATION SH9 */\n')],
     "SH10": [(CL, '    if (is == KEYFILE_OK) {\n        /* The same bytes: what changed',
              '    if (is != KEYFILE_ERR_CHANGED) { /* MUTATION SH10 */\n        /* The same bytes: what changed')],
-    "SH11": [(KF, '    } else if (!S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size > keyfile_max_total()) {\n        r = KEYFILE_ERR_CHANGED;\n    } else if (digest_fd(fd, got) != 0) {\n',
-             '    } else if (!S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size > keyfile_max_total()) {\n        r = KEYFILE_ERR_IO; /* MUTATION SH11 */\n    } else if (digest_fd(fd, got) != 0) {\n')],
+    "SH11": [(KF, '    } else if (!S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size > keyfile_max_total()) {\n        r = KEYFILE_ERR_CHANGED;\n    } else if ((dr = digest_fd(fd, got)) != 0) {\n',
+             '    } else if (!S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size > keyfile_max_total()) {\n        r = KEYFILE_ERR_IO; /* MUTATION SH11 */\n    } else if ((dr = digest_fd(fd, got)) != 0) {\n')],
 }
 
 def main():

@@ -208,6 +208,39 @@ export class AuthdClient {
     }
   }
 
+  // Like newIdentity, for rotating an existing identity (F902): proves
+  // `passphrase` opens `currentEnvelope` for `handle` inside the module, then
+  // seals the replacement without re-applying pp_check so legacy passphrases
+  // can still rotate.
+  rotateIdentity(passphrase, handle, currentEnvelope) {
+    if (typeof passphrase !== 'string' || typeof handle !== 'string' || !(currentEnvelope instanceof Uint8Array)) {
+      throw new TypeError('rotateIdentity requires passphrase string, handle string, and envelope Uint8Array');
+    }
+    const M = this.M;
+    this.inputSizes({ passphrase, handle, envelope: currentEnvelope });
+    const hid = te.encode(handle);
+    const pass = te.encode(passphrase);
+    const ekCap = M._ccw_sealed_len(hid.length), pubCap = M._ccw_public_len(hid.length);
+    let ph = 0, pc = 0, pp = 0, pe = 0, pu = 0, el = 0, ul = 0;
+    try {
+      ph = this.put(hid); pc = this.put(currentEnvelope); pp = this.put(pass);
+      pe = this.alloc(ekCap); pu = this.alloc(pubCap);
+      el = this.u32Slot(); ul = this.u32Slot();
+      const st = M._ccw_seal_rotation_identity(ph, hid.length, pc, currentEnvelope.length,
+                                               pp, pass.length, pe, ekCap, el, pu, pubCap, ul);
+      if (st !== 0) { throw this.fail(0, st, 0); }
+      return {
+        handle: new TextDecoder().decode(hid),
+        envelope: M.HEAPU8.slice(pe, pe + this.u32(el)),
+        publicImage: M.HEAPU8.slice(pu, pu + this.u32(ul)),
+      };
+    } finally {
+      this.drop(ph, hid.length); this.drop(pc, currentEnvelope.length);
+      this.drop(pp, pass.length); pass.fill(0);
+      this.drop(pe, ekCap); this.drop(pu, pubCap); this.drop(el, 8); this.drop(ul, 8);
+    }
+  }
+
   // Logs in. Resolves to a Session holding the login code; rejects with an
   // AuthdError naming the core's status, stage and detail.
   async login({ url, serverId, serverPub, handle, envelope, passphrase, keepForRotate = false,

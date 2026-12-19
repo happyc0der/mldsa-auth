@@ -13,7 +13,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/resource.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 
 #include <sodium.h>
 #include "keyfile.h"
@@ -904,6 +906,17 @@ int main(void) {
         size_t rn = f ? fread(fb, 1, sizeof(fb), f) : 0; if (f) fclose(f);
         CHECK(rn == pl && memcmp(fb, pi, pl) == 0, "pub parity: write_public writes exactly the built image"); }
       mldsa_keypair_free(&pk_kp); }
+
+    /* V4-384 (PB-04/PB-05): keyfile_fsync_parent_dir rejects NULL and overlong paths. */
+    { errno = 0;
+      CHECK(keyfile_fsync_parent_dir(NULL) == -1 && errno == EINVAL,
+            "v384 keyfile: keyfile_fsync_parent_dir(NULL) fails with EINVAL");
+      char huge[PATH_MAX + 80];
+      memset(huge, 'a', sizeof huge - 1u);
+      huge[sizeof huge - 1u] = '\0';
+      errno = 0;
+      CHECK(keyfile_fsync_parent_dir(huge) == -1 && errno == ENAMETOOLONG,
+            "v384 keyfile: keyfile_fsync_parent_dir rejects paths exceeding PATH_MAX + 64"); }
 
     secure_mem_free(img, ilen);
     { char cmd[300]; snprintf(cmd, sizeof(cmd), "rm -rf %s", g_dir);

@@ -368,7 +368,7 @@ async function rotateHeld(client, store, params, events) {
     next = { envelope: r.pending, publicImage: null };
     events('offering the key an earlier rotation staged again; no new key is made');
   } else {
-    next = client.newIdentity(params.passphrase, params.handle);
+    next = client.rotateIdentity(params.passphrase, params.handle, envelope);
     await store.stagePending(params.handle, next.envelope);   // durable BEFORE ROTATE leaves
   }
   // The login that will carry ROTATE is also the first time the passphrase

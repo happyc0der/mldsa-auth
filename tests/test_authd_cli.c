@@ -2266,6 +2266,36 @@ static pid_t lc_daemon_keep(int lfd, const char *reply, const char *keep)
     return pid;
 }
 
+static pid_t lc_daemon_keep2(int lfd, const char *reply1, const char *reply2, const char *keep1, const char *keep2)
+{
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const char *replies[2] = { reply1, reply2 };
+        const char *keeps[2] = { keep1, keep2 };
+        for (int turn = 0; turn < 2; turn++) {
+            struct pollfd pl = { .fd = lfd, .events = POLLIN, .revents = 0 };
+            if (poll(&pl, 1, 30000) <= 0) {
+                child_exit(3);
+            }
+            const int c = accept(lfd, NULL, NULL);
+            static char req[16384];
+            size_t n = 0;
+            while (n < sizeof req) {
+                const ssize_t got = read(c, req + n, sizeof req - n);
+                if (got <= 0) { break; }
+                n += (size_t)got;
+                if (memchr(req, '\n', n) != NULL) { break; }
+            }
+            const int k = open(keeps[turn], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (k >= 0) { (void)!write(k, req, n); (void)close(k); }
+            (void)!write(c, replies[turn], strlen(replies[turn]));
+            (void)close(c);
+        }
+        child_exit(0);
+    }
+    return pid;
+}
+
 static size_t slurp(const char *path, char *buf, size_t cap)
 {
     buf[0] = '\0';
@@ -2468,13 +2498,14 @@ static void test_v380_admin(void)
               strstr(err, fp_hex) != NULL && strstr(err, "timeout") == NULL,
               "v380 admin: enroll-device with --expect-fp that is not the key's fingerprint fails, shows the key's own, and sends nothing (F897)");
 
-        /* The right one, in capitals: sent. And the fingerprint is on
-         * standard error before the daemon has said anything. */
+        /* The right one, in capitals: sent (with --create since bob has no
+         * device row in this stub daemon). */
         (void)unlink(keep);
         lfd = lc_listen(sp);
         pid_t kid = (lfd >= 0) ? lc_daemon_keep(lfd, "OK fp=00\n", keep) : -1;
         rc = (kid > 0) ? run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", sp, "--user", "bob",
-                                                       "--handle", handle, "--pub", pub, "--expect-fp", fp_upper, NULL },
+                                                       "--handle", handle, "--pub", pub, "--expect-fp", fp_upper,
+                                                       "--create", NULL },
                                            err, sizeof err) : -2;
         if (kid > 0) { (void)waitpid(kid, NULL, 0); }
         if (lfd >= 0) { (void)close(lfd); }
@@ -2482,6 +2513,52 @@ static void test_v380_admin(void)
         CHECK(rc == 0 && strncmp(kept, "ENROLL user=626f62 handle=", 26u) == 0 && strstr(kept, " via=site\n") != NULL &&
               strstr(err, "fingerprint-mismatch") == NULL,
               "v380 admin: with the key's own fingerprint, in capitals, the enrolment is sent (F897)");
+
+        /* V4-384 (enroll-device typo guard + F537 parity with --create): */
+        (void)unlink(keep);
+        lfd = lc_listen(sp);
+        kid = (lfd >= 0) ? lc_daemon_keep(lfd, "OK count=0\nEND\n", keep) : -1;
+        rc = (kid > 0) ? run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", sp, "--user", "bob",
+                                                       "--handle", handle, "--pub", pub, NULL },
+                                           err, sizeof err) : -2;
+        if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+        if (lfd >= 0) { (void)close(lfd); }
+        (void)slurp(keep, kept, sizeof kept);
+        CHECK(rc == 1 && strncmp(kept, "LIST-DEVICES user=626f62\n", 25u) == 0 &&
+              strstr(err, "no user 'bob' has a device") != NULL && strstr(err, "--create") != NULL,
+              "v384 admin: enroll-device refuses count=0 without --create");
+
+        rc = run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", sp, "--create",
+                                           "--user", "alice", "--handle", handle, "--pub", pub,
+                                           "--user", "bob", NULL }, err, sizeof err);
+        CHECK(rc == 2 && strstr(err, "--user is given more than once") != NULL,
+              "v384 admin: enroll-device --create does not shift duplicate-flag detection (F537)");
+
+        rc = run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", sp, "--create",
+                                           "--user", "alice", "--create", "--handle", handle, "--pub", pub, NULL },
+                               err, sizeof err);
+        CHECK(rc == 2 && strstr(err, "--create is given more than once") != NULL,
+              "v384 admin: duplicate --create is refused (F537)");
+
+        char keep2[512], kept2[16384];
+        snprintf(keep2, sizeof keep2, "%s.2", keep);
+        (void)unlink(keep);
+        (void)unlink(keep2);
+        kept[0] = '\0'; kept2[0] = '\0';
+        lfd = lc_listen(sp);
+        kid = (lfd >= 0) ? lc_daemon_keep2(lfd, "ERR code=too-many\n", "OK fp=00\n", keep, keep2) : -1;
+        rc = (kid > 0) ? run_admin_capture((char *[]){ "authd_admin", "enroll-device", "--socket", sp, "--user", "bob",
+                                                       "--handle", handle, "--pub", pub, NULL },
+                                           err, sizeof err) : -2;
+        if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+        if (lfd >= 0) { (void)close(lfd); }
+        (void)slurp(keep, kept, sizeof kept);
+        (void)slurp(keep2, kept2, sizeof kept2);
+        CHECK(rc == 0 && strncmp(kept, "LIST-DEVICES user=626f62\n", 25u) == 0 &&
+              strncmp(kept2, "ENROLL user=626f62 handle=", 26u) == 0 &&
+              strstr(err, "no user 'bob' has a device") == NULL &&
+              strstr(err, "warning: LIST-DEVICES") == NULL,
+              "v384 admin: enroll-device treats ERR code=too-many as existing user (>=25 devices) and sends ENROLL");
 
         (void)unlink(keep);
         lfd = lc_listen(sp);

@@ -2206,24 +2206,72 @@ static void test_leaked_rotation_ends_codes(void)
     static char req[9000], resp[16384];
     char uh[160], c1[BASE32_CODE_CHARS + 1u], c2[BASE32_CODE_CHARS + 1u];
     hx(uh, sizeof uh, U1, sizeof U1);
-    snprintf(req, sizeof req, "RECOVERY-ISSUE user=%s count=2", uh);
+    /* Extend for V4-384: U1 pre-minted enroll_ticket survives drop_tokens=0,
+     * is invalidated by drop_tokens=1, and U2's unused recovery code and
+     * pre-minted enroll_ticket both remain valid after U1's drop_tokens=1. */
+    static const uint8_t U2[] = { 'u', '2', 'r', 'o', 't' };
+    static const uint8_t H2[] = { 'd', '2', 'r', 'o', 't' };
+    static const uint8_t HN1[] = { 'd', '1', 't', 'k', 'n' };
+    static const uint8_t HN2[] = { 'd', '2', 't', 'k', 'n' };
+    static const uint8_t HN3[] = { 'd', '1', 'k', 'e', 'p' };
+    mldsa_keypair_t kp_u2, kp_n1, kp_n2, kp_n3;
+    CHECK(mldsa_keypair_generate(&kp_u2) == 0 && mldsa_keypair_generate(&kp_n1) == 0 &&
+          mldsa_keypair_generate(&kp_n2) == 0 && mldsa_keypair_generate(&kp_n3) == 0, "rotcodes: u2/new keys");
+    CHECK(store_add_user(d.store, U2, sizeof U2, STORE_ROLE_USER) == STORE_OK &&
+          store_enroll_device(d.store, H2, sizeof H2, U2, sizeof U2, kp_u2.public_key,
+                              "site", "u2", NULL, 0) == STORE_OK, "rotcodes: u2 enrolled");
+    char u2h[160], u2c1[BASE32_CODE_CHARS + 1u], u2c2[BASE32_CODE_CHARS + 1u], c3[BASE32_CODE_CHARS + 1u];
+    char t_u1_pre[80] = {0}, t_u1_leak[80] = {0}, t_u2[80] = {0};
+    char hn1[160], hn2[160], hn3[160];
+    static char pk1h[2u * MLDSA_PUBLIC_KEY_BYTES + 1u], pk2h[2u * MLDSA_PUBLIC_KEY_BYTES + 1u], pk3h[2u * MLDSA_PUBLIC_KEY_BYTES + 1u];
+    hx(u2h, sizeof u2h, U2, sizeof U2);
+    hx(hn1, sizeof hn1, HN1, sizeof HN1);
+    hx(hn2, sizeof hn2, HN2, sizeof HN2);
+    hx(hn3, sizeof hn3, HN3, sizeof HN3);
+    hx(pk1h, sizeof pk1h, kp_n1.public_key, MLDSA_PUBLIC_KEY_BYTES);
+    hx(pk2h, sizeof pk2h, kp_n2.public_key, MLDSA_PUBLIC_KEY_BYTES);
+    hx(pk3h, sizeof pk3h, kp_n3.public_key, MLDSA_PUBLIC_KEY_BYTES);
+    snprintf(req, sizeof req, "RECOVERY-ISSUE user=%s count=3", uh);
     CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK codes="), "rotcodes: codes issued");
-    nth_code(resp, 0u, c1); nth_code(resp, 1u, c2);
+    nth_code(resp, 0u, c1); nth_code(resp, 1u, c2); nth_code(resp, 2u, c3);
+    snprintf(req, sizeof req, "RECOVERY-ISSUE user=%s count=2", u2h);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK codes="), "rotcodes: u2 codes issued");
+    nth_code(resp, 0u, u2c1); nth_code(resp, 1u, u2c2);
+    snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", uh, c3);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK ticket="), "rotcodes: u1 pre-rotation ticket");
+    { const char *t = strstr(resp, "ticket="); if (t != NULL) { sscanf(t + 7, "%79[0-9a-f]", t_u1_pre); } }
+    snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", u2h, u2c1);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK ticket="), "rotcodes: u2 pre-rotation ticket");
+    { const char *t = strstr(resp, "ticket="); if (t != NULL) { sscanf(t + 7, "%79[0-9a-f]", t_u2); } }
     static const uint8_t HS1[STORE_HSID_BYTES] = { 21 }, HS2[STORE_HSID_BYTES] = { 22 };
     CHECK(store_rotate_key(d.store, HANDLE1, sizeof HANDLE1, kp2.public_key, kp.public_key,
                            HS1, sizeof HS1, 0, d.app.now_unix, NULL, NULL) == STORE_OK,
           "rotcodes: the key rotates, keeping tokens");
+    snprintf(req, sizeof req, "ENROLL user=%s handle=%s pk=%s via=recovery ticket=%s", uh, hn3, pk3h, t_u1_pre);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK fp="),
+          "v384 rotcodes: a ticket from before a drop_tokens=0 rotation still enrolls (canary)");
     snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", uh, c1);
     CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK ticket="),
           "rotcodes: a recovery code still recovers after a rotation that keeps tokens -- the canary");
+    { const char *t = strstr(resp, "ticket="); if (t != NULL) { sscanf(t + 7, "%79[0-9a-f]", t_u1_leak); } }
     CHECK(store_rotate_key(d.store, HANDLE1, sizeof HANDLE1, kp3.public_key, kp2.public_key,
                            HS2, sizeof HS2, 1, d.app.now_unix, NULL, NULL) == STORE_OK,
           "rotcodes: the key rotates again, dropping tokens (it leaked)");
     snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", uh, c2);
     CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "ERR code=invalid"),
           "rotcodes: a recovery code from before a token-dropping rotation no longer recovers (F868)");
+    snprintf(req, sizeof req, "ENROLL user=%s handle=%s pk=%s via=recovery ticket=%s", uh, hn1, pk1h, t_u1_leak);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "ERR code=ticket-invalid"),
+          "v384 rotcodes: an enroll ticket from before a token-dropping rotation is invalidated (F879)");
+    snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", u2h, u2c2);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK ticket="),
+          "v384 rotcodes: another user's unused recovery code survives U1's token-dropping rotation (ARH-07)");
+    snprintf(req, sizeof req, "ENROLL user=%s handle=%s pk=%s via=recovery ticket=%s", u2h, hn2, pk2h, t_u2);
+    CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK fp="),
+          "v384 rotcodes: another user's pre-minted enroll ticket survives U1's token-dropping rotation (F888)");
     (void)close(fd);
     mldsa_keypair_free(&kp); mldsa_keypair_free(&kp2); mldsa_keypair_free(&kp3);
+    mldsa_keypair_free(&kp_u2); mldsa_keypair_free(&kp_n1); mldsa_keypair_free(&kp_n2); mldsa_keypair_free(&kp_n3);
     h_stop(&d);
 }
 

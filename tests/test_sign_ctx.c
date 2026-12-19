@@ -373,6 +373,28 @@ int main(int argc, char **argv)
     test_other_implementation(argv[1]);
     test_challenge_service();
 
+    /* V4-384 (NEW-1): overlapping sig_out and msg/ctx rejected without clobbering input. */
+    {
+        mldsa_keypair_t kp;
+        memset(&kp, 0, sizeof kp);
+        CHECK(mldsa_keypair_generate(&kp) == 0, "v384 overlap: keygen");
+        uint8_t buf[MLDSA_SIGNATURE_MAX_BYTES];
+        memset(buf, 0x42, sizeof buf);
+        memcpy(buf, "authentic payload", 17u);
+        const uint8_t ctx[] = "example.org/overlap/v1";
+        size_t sl = 99u;
+        CHECK(mldsa_sign_ctx(buf, &sl, buf, 17u, ctx, sizeof ctx - 1u, &kp) != 0 &&
+              sl == 0u && memcmp(buf, "authentic payload", 17u) == 0,
+              "v384 overlap: mldsa_sign_ctx rejects msg overlapping sig_out without zeroing msg");
+        memcpy(buf, ctx, sizeof ctx - 1u);
+        sl = 99u;
+        const uint8_t msg[] = "payload";
+        CHECK(mldsa_sign_ctx(buf, &sl, msg, sizeof msg - 1u, buf, sizeof ctx - 1u, &kp) != 0 &&
+              sl == 0u && memcmp(buf, ctx, sizeof ctx - 1u) == 0,
+              "v384 overlap: mldsa_sign_ctx rejects ctx overlapping sig_out without zeroing ctx");
+        mldsa_keypair_free(&kp);
+    }
+
     if (g_failures > 0) {
         printf("\n%d check(s) FAILED\n", g_failures);
         return EXIT_FAILURE;

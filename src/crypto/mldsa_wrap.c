@@ -129,12 +129,28 @@ static int ctx_usable(const uint8_t *ctx, size_t ctx_len) {
     return ctx != NULL && ctx_len >= 1u && ctx_len <= MLDSA_CTX_MAX_BYTES;
 }
 
+static int ranges_overlap(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len) {
+    if (a == NULL || b == NULL || a_len == 0u || b_len == 0u) {
+        return 0;
+    }
+    const uintptr_t a0 = (uintptr_t)a;
+    const uintptr_t b0 = (uintptr_t)b;
+    return (a0 <= b0) ? ((b0 - a0) < a_len) : ((a0 - b0) < b_len);
+}
+
 int mldsa_sign_ctx(uint8_t *sig_out, size_t *sig_len,
                    const uint8_t *msg, size_t msg_len,
                    const uint8_t *ctx, size_t ctx_len,
                    const mldsa_keypair_t *kp) {
     if (sig_len != NULL) {
         *sig_len = 0;
+    }
+    /* Reject overlapping output/input buffers BEFORE zeroing sig_out so
+     * caller-owned msg/ctx bytes are never wiped and signed as all zeros. */
+    if (sig_out != NULL &&
+        (ranges_overlap(sig_out, MLDSA_SIGNATURE_MAX_BYTES, msg, msg_len) ||
+         ranges_overlap(sig_out, MLDSA_SIGNATURE_MAX_BYTES, ctx, ctx_len))) {
+        return -1;
     }
     if (sig_out != NULL) {
         memset(sig_out, 0, MLDSA_SIGNATURE_MAX_BYTES);

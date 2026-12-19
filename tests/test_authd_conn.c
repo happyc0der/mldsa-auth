@@ -1473,12 +1473,18 @@ static void test_rotate_drop_tokens(void)
     FILE *lf = fopen(lpath, "w+");
     if (lf != NULL) { authd_log_init(lf, AUTHD_LOG_INFO); }
     CHECK(rotate_session(&d, &c, &k2) == 0, "rotate-drop: session (drop flag)");
+    client_t c_other;
+    CHECK(rotate_session(&d, &c_other, &k2) == 0, "rotate-drop: concurrent session on same handle");
+    const size_t open_before = evloop_active(&d.ev);
     rl = build_rotate(rot, sizeof rot, c.hsid, AUTHMSG_FLAG_ROTATE_DROP_TOKENS, AUTHMSG_FLAG_ROTATE_DROP_TOKENS,
                       HANDLE1, sizeof HANDLE1, &k2, &k3, &k3, AUTHMSG_LABEL_ROTATE_OLD, AUTHMSG_LABEL_ROTATE_NEW);
     pl = exchange_record(&d, &c, rot, rl, pt, sizeof pt);
     authd_log_init(stderr, AUTHD_LOG_ERROR);
     CHECK(rl > 0 && pl > 0 && authmsg_decode_rotate_ack(pt, pl, &ack) == AUTHMSG_OK,
           "rotate-drop: a rotation with the drop-tokens flag is acknowledged");
+    CHECK(evloop_active(&d.ev) + 1u == open_before,
+          "v384 rotate-drop: concurrent session on the rotated handle is closed while the rotating slot stays open");
+    client_close(&c_other);
     CHECK(!token_ok(&d, t1) && !token_ok(&d, t2),
           "rotate-drop: the rotated device's tokens are gone after a rotation with the drop-tokens flag");
     CHECK(token_ok(&d, t3),

@@ -125,6 +125,49 @@ int ccw_seal_new_identity(const uint8_t *hid, uint32_t hid_len, const char *pass
     return st;
 }
 
+static int envelope_cost_ok(const uint8_t *ek, uint32_t ek_len)
+{
+    keyfile_header_t hdr;
+    if (ek == NULL || keyfile_parse_header(ek, ek_len, &hdr) != KEYFILE_OK) {
+        return 1; /* let keyfile_open_buf report the parse error */
+    }
+    return hdr.opslimit <= CC_KDF_OPS_BROWSER_MAX && hdr.memlimit <= (uint64_t)CC_KDF_MEM_BROWSER_MAX;
+}
+
+int ccw_seal_rotation_identity(const uint8_t *hid, uint32_t hid_len,
+                               const uint8_t *cur_ek, uint32_t cur_ek_len,
+                               const char *pass, uint32_t pass_len,
+                               uint8_t *ek_out, uint32_t ek_cap, uint32_t *ek_len,
+                               uint8_t *pub_out, uint32_t pub_cap, uint32_t *pub_len)
+{
+    if (!g_ready || ek_len == NULL || pub_len == NULL) {
+        return CC_ERR_ARG;
+    }
+    *ek_len = 0u;
+    *pub_len = 0u;
+    if (hid == NULL || cur_ek == NULL || pass == NULL) {
+        return CC_ERR_ARG;
+    }
+    if (!envelope_cost_ok(cur_ek, cur_ek_len)) {
+        return CC_ERR_KEYFILE;
+    }
+    mldsa_keypair_t cur_kp;
+    memset(&cur_kp, 0, sizeof cur_kp);
+    const keyfile_status_t ks = keyfile_open_buf(cur_ek, cur_ek_len, hid, hid_len,
+                                                 pass, pass_len, &cur_kp, NULL);
+    mldsa_keypair_free(&cur_kp);
+    if (ks != KEYFILE_OK) {
+        return CC_ERR_KEYFILE;
+    }
+    size_t el = 0, pl = 0;
+    const cc_status_t st = cc_seal_new_identity(hid, hid_len, pass, pass_len,
+                                                CC_KDF_OPS_BROWSER, CC_KDF_MEM_BROWSER,
+                                                ek_out, ek_cap, &el, pub_out, pub_cap, &pl, NULL, NULL);
+    *ek_len = (uint32_t)el;
+    *pub_len = (uint32_t)pl;
+    return st;
+}
+
 int ccw_pin_server_pub(ccw_t *h, const uint8_t *pub, uint32_t pub_len, const uint8_t *sid, uint32_t sid_len)
 {
     if (h == NULL) {

@@ -805,6 +805,12 @@ static int cli_id_in_bounds(const char *v)
 static int cmd_enroll(int argc, char **argv, const char *prog, const char *sub, const char *cmd)
 {
     const char *sock = NULL, *user = NULL, *handle = NULL, *pubpath = NULL, *label = NULL, *expect = NULL;
+    /* enroll-device only: ENROLL via=site creates the account when there is
+     * none and answers the same OK fp= either way, so a mistyped --user
+     * silently created a stray account. Check LIST-DEVICES first and require
+     * --create to make a new account. */
+    const int guard = strcmp(sub, "enroll-device") == 0;
+    int create = 0;
     for (int i = 2; i < argc; i++) {
         const int has = (i + 1 < argc);
         if (strcmp(argv[i], "--socket") == 0 && has)      { sock = argv[++i]; }
@@ -813,11 +819,13 @@ static int cmd_enroll(int argc, char **argv, const char *prog, const char *sub, 
         else if (strcmp(argv[i], "--pub") == 0 && has)    { pubpath = argv[++i]; }
         else if (strcmp(argv[i], "--label") == 0 && has)  { label = argv[++i]; }
         else if (strcmp(argv[i], "--expect-fp") == 0 && has) { expect = argv[++i]; }
+        else if (guard && strcmp(argv[i], "--create") == 0) { create = 1; }
         else { return unexpected(prog, sub, argv[i]); }
     }
     if (sock == NULL || user == NULL || handle == NULL || pubpath == NULL) {
-        return need(prog, sub,
-                    "--socket PATH --user ID --handle H --pub H.pub [--label TEXT] [--expect-fp HEX]");
+        return need(prog, sub, guard
+                    ? "--socket PATH --user ID --handle H --pub H.pub [--label TEXT] [--expect-fp HEX] [--create]"
+                    : "--socket PATH --user ID --handle H --pub H.pub [--label TEXT] [--expect-fp HEX]");
     }
     /* V4-380, F897: the fingerprint the key's owner read out, 64 hex digits
      * in either case. Checked for its form here, before the file is read. */
@@ -910,6 +918,31 @@ static int cmd_enroll(int argc, char **argv, const char *prog, const char *sub, 
     hexify(user_hex, user, strlen(user));
     hexify(handle_hex, handle, strlen(handle));
     hexify(label_hex, (label != NULL) ? label : "", (label != NULL) ? strlen(label) : 0u);
+    if (guard && !create) {
+        /* Refuse when the daemon reports zero device rows (revoked included).
+         * ERR code=too-many proves >= 25 devices exist, so let ENROLL proceed.
+         * On transport/other errors, warn clearly before letting ENROLL speak
+         * for itself. This two-request look is a typo guard, not a lock. */
+        static char lresp[LOCALCLI_RESP_MAX + 1u];
+        char largs[2u * 64u + 8u];
+        size_t llen = 0;
+        (void)snprintf(largs, sizeof largs, "user=%s", user_hex);
+        const localcli_status_t ls = localcli_call(sock, "LIST-DEVICES", largs,
+                                                   authd_cli_timeout_ms("LIST-DEVICES"),
+                                                   lresp, sizeof lresp, &llen);
+        if (ls != LOCALCLI_OK) {
+            fprintf(stderr, "%s %s: warning: could not check existing devices for '%s' (%s); continuing\n",
+                    prog, sub, user, localcli_status_name(ls));
+        } else if (strcmp(lresp, "OK count=0\nEND\n") == 0) {
+            free(pk_hex);
+            fprintf(stderr, "%s %s: no user '%s' has a device, revoked ones included: this would make a "
+                            "NEW account of that name. Check the spelling (list-users shows up to 24 "
+                            "accounts); add --create if a new account is what is meant\n", prog, sub, user);
+            return EX_FAIL;
+        } else if (strncmp(lresp, "ERR ", 4u) == 0 && strcmp(lresp, "ERR code=too-many\n") != 0) {
+            fprintf(stderr, "%s %s: warning: LIST-DEVICES check returned an error; continuing\n", prog, sub);
+        }
+    }
     const int n = snprintf(args, sizeof args, "user=%s handle=%s pk=%s label=%s via=site",
                            user_hex, handle_hex, pk_hex, label_hex);
     free(pk_hex);
@@ -932,8 +965,8 @@ static int cmd_enroll_operator(int argc, char **argv, const char *prog)
  * sign-up answers user-exists, and enroll-operator answers role-mismatch.
  * The daemon refuses an operator (role-mismatch) and a disabled user, as it
  * does for a site. It does NOT refuse a user that does not exist: via=site
- * creates one, here as there, so a mistyped --user makes an account. The
- * usage text and the runbook say to look with list-devices first. */
+ * creates one, here as there. This tool checks LIST-DEVICES first and refuses
+ * that without --create. */
 static int cmd_enroll_device(int argc, char **argv, const char *prog)
 {
     return cmd_enroll(argc, argv, prog, "enroll-device", "ENROLL");
@@ -1480,9 +1513,9 @@ static void admin_usage(const char *prog)
             "  %s enroll-operator --socket S --user ID --handle H --pub H.pub [--label TEXT]\n"
             "                     [--expect-fp HEX]\n"
             "  %s enroll-device   --socket S --user ID --handle H --pub H.pub [--label TEXT]\n"
-            "                     [--expect-fp HEX]\n"
-            "                     (a device for a user-role account; creates the user if\n"
-            "                      there is none, so check with list-devices first)\n"
+            "                     [--expect-fp HEX] [--create]\n"
+            "                     (a device for a user-role account; refused for a user with\n"
+            "                      no device at all unless --create)\n"
             "  %s disable-user    --socket S --user ID --reason TEXT\n"
             "  %s enable-user     --socket S --user ID\n"
             "  %s revoke-device   --socket S --handle H --reason TEXT\n"
@@ -1526,17 +1559,21 @@ static int admin_dispatch(int argc, char **argv, const char *prog)
     }
     const char *sub = argv[1];
 
-    /* F537: a flag given twice is refused, in every subcommand. Each took the
-     * last value and said nothing: `disable-user --user alice --user bob`
-     * disabled bob and exited 0. Every flag of this tool takes exactly one
-     * value, so the flags are the arguments at 2, 4, 6, ...; a value that
-     * happens to look like a flag is at an odd place and is not compared. */
-    for (int i = 2; i < argc; i += 2) {
-        for (int j = 2; j < i; j += 2) {
-            if (strcmp(argv[i], argv[j]) == 0) {
-                fprintf(stderr, "%s %s: %s is given more than once\n", prog, sub, argv[i]);
-                return EX_USAGE;
+    /* F537: a flag given twice is refused, in every subcommand. Every flag
+     * except enroll-device's valueless --create takes exactly one value; skip
+     * valueless --create so it never shifts subsequent flags out of phase. */
+    {
+        const int has_create = (strcmp(sub, "enroll-device") == 0);
+        for (int i = 2; i < argc; ) {
+            const char *flag = argv[i];
+            for (int j = 2; j < i; ) {
+                if (strcmp(flag, argv[j]) == 0) {
+                    fprintf(stderr, "%s %s: %s is given more than once\n", prog, sub, flag);
+                    return EX_USAGE;
+                }
+                j += (has_create && strcmp(argv[j], "--create") == 0) ? 1 : 2;
             }
+            i += (has_create && strcmp(flag, "--create") == 0) ? 1 : 2;
         }
     }
 
@@ -1602,7 +1639,9 @@ static int admin_dispatch(int argc, char **argv, const char *prog)
         if (rc == EX_OK) {
             fprintf(stderr, "%s recovery-issue: these are shown once and kept nowhere. Whoever holds one can "
                             "enrol a device as this user, so give them to the user and to nobody else. The "
-                            "codes the user had before this no longer work.\n", prog);
+                            "codes the user had before this no longer work. (Note: the reference site and "
+                            "browser pages redeem user-role codes only; operator codes cannot be spent on "
+                            "site.sock.)\n", prog);
         }
         return rc;
     }

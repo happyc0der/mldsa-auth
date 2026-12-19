@@ -51,7 +51,8 @@ typedef enum {
     PP_TOO_LONG,
     PP_TOO_SHORT,
     PP_COMMON,
-    PP_PREDICTABLE
+    PP_PREDICTABLE,
+    PP_CONTROL
 } pp_verdict_t;
 
 /* Why the estimate is low, for the page to say so. A bit is set whenever the

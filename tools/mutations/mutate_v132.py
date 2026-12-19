@@ -16,7 +16,7 @@ CC = "apps/authd/client_cli.c"
 
 M = {
     "KL1": [(CC,
-             "    if (nn < 0 || (size_t)nn >= next_cap) {\n",
+             "    if (nn < 0 || (size_t)nn + sizeof(\".leaked\") - 1u >= next_cap) {\n",
              "    if (nn < 0 || (size_t)nn >= next_cap + 8u) { /* MUTATION KL1 */\n")],
     "KL2": [(CC,
              "    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {\n",

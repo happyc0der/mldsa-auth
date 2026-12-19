@@ -12,6 +12,7 @@ _ccw_public_len
 _ccw_new_handle
 _ccw_passphrase_check
 _ccw_seal_new_identity
+_ccw_seal_rotation_identity
 _ccw_pin_server_pub
 _ccw_login_begin
 _ccw_on_server_hello

@@ -25,7 +25,7 @@ KF = "apps/authd/keyfile.c"
 CL = "apps/authd/client_cli.c"
 
 M = {
-    "SJ1": [(CL, '            g_resolve_kept_next = held ? 1 : 2;   /* V4-375 (F853): rotate says which */\n',
+    "SJ1": [(CL, '            g_resolve_kept_next = (held == 1) ? 1 : 2;   /* V4-375 (F853): rotate says which */\n',
              '            g_resolve_kept_next = 1; /* MUTATION SJ1 */\n')],
     "SJ2": [(CL, '        const int unsent = reoffer ? -1 : rotate_drop_unsent(prog, next_path, next_digest);\n',
              '        const int unsent = reoffer ? -1 : (unlink(next_path) == 0 ? 1 : 0); /* MUTATION SJ2 */\n')],

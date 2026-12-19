@@ -80,6 +80,17 @@ CCW_EXPORT int ccw_seal_new_identity(const uint8_t *hid, uint32_t hid_len, const
                                      uint8_t *ek_out, uint32_t ek_cap, uint32_t *ek_len,
                                      uint8_t *pub_out, uint32_t pub_cap, uint32_t *pub_len);
 
+/* Like ccw_seal_new_identity, for rotation of an existing identity (F902):
+ * first opens `cur_ek` for `hid` under `pass` (within browser KDF limits),
+ * proving `pass` already unlocks the current key; only then seals the
+ * replacement keypair without enforcing pp_check so legacy passphrases are
+ * not stranded from rotating. */
+CCW_EXPORT int ccw_seal_rotation_identity(const uint8_t *hid, uint32_t hid_len,
+                                          const uint8_t *cur_ek, uint32_t cur_ek_len,
+                                          const char *pass, uint32_t pass_len,
+                                          uint8_t *ek_out, uint32_t ek_cap, uint32_t *ek_len,
+                                          uint8_t *pub_out, uint32_t pub_cap, uint32_t *pub_len);
+
 /* ---- login --------------------------------------------------------------- */
 
 /* Parses the server's MLDSAPK1 (its id must be `sid`) and pins it. */

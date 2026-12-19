@@ -2987,6 +2987,31 @@ static void test_v25_h7_out_cap_rollback(void) {
     handshake_pending_store_wipe(&store);
 }
 
+/* V4-384 (B-03): create_server_hello rejects a full replay ledger before
+ * running X25519 keygen, ML-KEM encaps, or ML-DSA-65 signing. */
+static void test_v384_ledger_full_before_sign(void) {
+    static handshake_pending_store_t store;
+    static pair_t p;
+    uint8_t hid[WIRE_HANDSHAKE_ID_LEN];
+    uint8_t th[HANDSHAKE_TRANSCRIPT_HASH_BYTES];
+    size_t n = 0;
+    memset(hid, 0x55, sizeof hid);
+    memset(th, 0x66, sizeof th);
+    clock_reset();
+    store_fresh(&store, 1);
+    CHECK(handshake_pending_insert(&store, hid, th) == PENDING_OK, "v384 ledger-full: fill single slot");
+    pair_init(&p, &store, &g_ks);
+    CHECK(handshake_initiator_create_client_hello(&p.ini, p.ch, sizeof p.ch, &p.ch_len) == HANDSHAKE_OK &&
+          handshake_responder_accept_client_hello(&p.res, p.ch, p.ch_len) == HANDSHAKE_OK,
+          "v384 ledger-full: accept ClientHello");
+    CHECK(handshake_responder_create_server_hello(&p.res, p.sh, sizeof p.sh, &n) == HANDSHAKE_ERR_RESOURCE_EXHAUSTED &&
+          p.res.eph.private_key == NULL && p.res.ss_kem == NULL &&
+          handshake_get_state(&p.res) == HANDSHAKE_STATE_FAILED,
+          "v384 ledger-full: full ledger fails closed before ephemeral keygen, KEM encaps, or signing");
+    pair_wipe(&p);
+    handshake_pending_store_wipe(&store);
+}
+
 /* ---- F149: the responder probes A's X25519 key before it signs ------- */
 
 static void test_f149_responder_probe(void) {
@@ -3845,6 +3870,7 @@ static void run_step4_tests(void) {
     test_v25_h5_malformed_ek();                 /* V2-5 H5 */
     test_v25_h6_wipe_matrix();                  /* V2-5 H6 */
     test_v25_h7_out_cap_rollback();             /* V2-5 H7 */
+    test_v384_ledger_full_before_sign();        /* V4-384 B-03 */
     test_f149_responder_probe();                /* F149 */
     test_step4_responder_low_order(0);          /* T29 */
     test_step4_wipe_cancels();                  /* T30 */

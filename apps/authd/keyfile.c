@@ -2,10 +2,15 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 #include <sodium.h>
 #include "secure_mem.h"
@@ -77,18 +82,49 @@ static keyfile_status_t derive_key(uint8_t *key, const char *pass, size_t pass_l
  * fsync the directory -- the demo_keys.c idiom, so the envelope is never
  * written in place and never clobbers. */
 /* fsync the directory so a new or renamed entry is durable. */
-static void fsync_parent_dir(const char *path) {
-    char dir[4096];
-    snprintf(dir, sizeof(dir), "%s", path);
+int keyfile_fsync_parent_dir(const char *path) {
+    if (path == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    char dir[PATH_MAX + 64];
+    const int dn = snprintf(dir, sizeof(dir), "%s", path);
+    if (dn < 0 || (size_t)dn >= sizeof(dir)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     char *slash = strrchr(dir, '/');
     const char *d = slash ? (slash == dir ? "/" : (*slash = '\0', dir)) : ".";
-    const int dfd = open(d, O_RDONLY | O_CLOEXEC);
-    if (dfd >= 0) { (void)fsync(dfd); (void)close(dfd); }
+    const int dfd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK);
+    if (dfd < 0) {
+        return -1;
+    }
+    int rc = 0;
+    int saved = 0;
+    if (fsync(dfd) != 0) {
+        if (errno != EINVAL && errno != ENOTSUP && errno != EROFS) {
+            saved = errno;
+            rc = -1;
+        }
+    }
+    if (close(dfd) != 0 && rc == 0) {
+        saved = errno;
+        rc = -1;
+    }
+    if (rc != 0) {
+        errno = saved;
+    }
+    return rc;
+}
+
+static void fsync_parent_dir(const char *path) {
+    (void)keyfile_fsync_parent_dir(path);
 }
 
 static keyfile_status_t publish_how(const char *path, const uint8_t *buf, size_t len, int over) {
-    char tmp[4096];
-    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+    char tmp[PATH_MAX + 64];
+    const int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+    if (tn < 0 || (size_t)tn >= sizeof(tmp)) {
         return KEYFILE_ERR_ARG;
     }
     /* V4-179, F253: the name carries THIS process id, so whatever already
@@ -529,14 +565,20 @@ static keyfile_status_t unopened_is(const char *path) {
 }
 
 /* The digest of what `fd` reads, in pieces: nothing here is secret (the
- * envelope is sealed). 0, or -1 when it could not be read. */
+ * envelope is sealed). Bounded at keyfile_max_total() bytes so a file grown
+ * concurrently past the maximum cannot spin under the directory lock.
+ * Returns 0 on success, -2 if longer than keyfile_max_total(), -1 on I/O error. */
 static int digest_fd(int fd, uint8_t got[KEYFILE_DIGEST_BYTES]) {
     crypto_generichash_state hs;
     uint8_t chunk[4096];
+    const size_t cap = keyfile_max_total();
+    size_t total = 0u;
     ssize_t n;
     int bad = crypto_generichash_init(&hs, NULL, 0, KEYFILE_DIGEST_BYTES) != 0;
     while (!bad && (n = read(fd, chunk, sizeof chunk)) != 0) {
         if (n < 0) { if (errno == EINTR) { continue; } bad = 1; break; }
+        if ((size_t)n > cap - total) { return -2; }
+        total += (size_t)n;
         bad = crypto_generichash_update(&hs, chunk, (size_t)n) != 0;
     }
     if (!bad) { bad = crypto_generichash_final(&hs, got, KEYFILE_DIGEST_BYTES) != 0; }
@@ -558,12 +600,13 @@ keyfile_status_t keyfile_staged_is(const char *path, const uint8_t expect[KEYFIL
     struct stat st;
     uint8_t got[KEYFILE_DIGEST_BYTES];
     keyfile_status_t r = KEYFILE_OK;
+    int dr = 0;
     if (fstat(fd, &st) != 0) {
         r = KEYFILE_ERR_IO;
     } else if (!S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size > keyfile_max_total()) {
         r = KEYFILE_ERR_CHANGED;
-    } else if (digest_fd(fd, got) != 0) {
-        r = KEYFILE_ERR_IO;
+    } else if ((dr = digest_fd(fd, got)) != 0) {
+        r = (dr == -2) ? KEYFILE_ERR_CHANGED : KEYFILE_ERR_IO;
     } else if (memcmp(got, expect, sizeof got) != 0) {
         r = KEYFILE_ERR_CHANGED;
     } else if (st.st_uid != geteuid() || (st.st_mode & 077) != 0) {
@@ -651,8 +694,9 @@ keyfile_status_t keyfile_restage_sealed(const char *path, const uint8_t *buf, si
     if (hs != KEYFILE_OK) {
         return hs;
     }
-    char fresh[4096];
-    if (snprintf(fresh, sizeof fresh, "%s.restage.%ld", path, (long)getpid()) >= (int)sizeof fresh) {
+    char fresh[PATH_MAX + 64];
+    const int fn = snprintf(fresh, sizeof fresh, "%s.restage.%ld", path, (long)getpid());
+    if (fn < 0 || (size_t)fn >= sizeof fresh) {
         return KEYFILE_ERR_ARG;
     }
     /* V4-374 (F851): what already has that name was left by an earlier run
@@ -660,7 +704,7 @@ keyfile_status_t keyfile_restage_sealed(const char *path, const uint8_t *buf, si
      * may be the only file holding the key THAT run staged, which the
      * runbook says to keep. V4-373 unlinked it. It is moved aside like
      * anything else that is in the way. */
-    char stale[4096];
+    char stale[PATH_MAX + 64];
     keyfile_status_t r = move_aside(fresh, 0, stale, sizeof stale);
     if (r == KEYFILE_ERR_EXISTS) {
         /* V4-375 (F858): a hundred of them are already kept. This one is
@@ -678,7 +722,26 @@ keyfile_status_t keyfile_restage_sealed(const char *path, const uint8_t *buf, si
     }
     r = move_aside(path, 1, aside, aside_cap);
     if (r == KEYFILE_OK && rename(fresh, path) != 0) {
+        const int saved_err = errno;
         r = KEYFILE_ERR_IO;
+        /* Roll back move_aside so a failed rename leaves neither a stray
+         * hardlink nor an emptied path. */
+        if (aside[0] != '\0') {
+            struct stat ast, pst;
+            int rolled_back = 0;
+            if (lstat(aside, &ast) == 0) {
+                const int p_rc = lstat(path, &pst);
+                if (p_rc == 0 && pst.st_dev == ast.st_dev && pst.st_ino == ast.st_ino) {
+                    rolled_back = (unlink(aside) == 0);
+                } else if (p_rc != 0 && errno == ENOENT) {
+                    rolled_back = (rename(aside, path) == 0);
+                }
+            }
+            if (rolled_back) {
+                aside[0] = '\0';
+            }
+        }
+        errno = saved_err;
     }
     if (r != KEYFILE_OK) {
         (void)unlink(fresh);
@@ -732,9 +795,10 @@ keyfile_status_t keyfile_promote_expect(const char *from, const char *to,
          * digest of the ones that were opened. Read in pieces: nothing here
          * is secret (the envelope is sealed). */
         uint8_t got[KEYFILE_DIGEST_BYTES];
-        if (digest_fd(fd, got) != 0) {
+        const int dr = digest_fd(fd, got);
+        if (dr != 0) {
             (void)close(fd);
-            return KEYFILE_ERR_IO;
+            return (dr == -2) ? KEYFILE_ERR_CHANGED : KEYFILE_ERR_IO;
         }
         if (memcmp(got, expect, sizeof got) != 0) {
             (void)close(fd);

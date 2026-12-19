@@ -251,6 +251,200 @@ static int g_open_unanswered;   /* F431: the daemon had the key and could not re
  * promoting it, because the .pub could not be replaced (F583). A login goes
  * ahead with that key; a rotation must not. */
 static int g_resolve_kept_next;
+/* An earlier rotation was finished by client_resolve_key; its --key-leaked
+ * status must be reported instead of claiming tokens and recovery codes are
+ * still valid. */
+static int g_resolve_completed;
+
+/* Persistent, digest-bound marker beside .ek.next recording whether a
+ * --key-leaked rotation asked the daemon to end tokens/codes/tickets.
+ * File name: <key>.next.leaked, holding "<64-hex-digest> first\n" (or
+ * " late\n" when the flag was added only on a re-offer). Nothing secret is in
+ * it. Return values from leak_mark_read():
+ *   -1  unreadable, unsafe, symlink, non-regular, bad size/format, or overflow
+ *       (errno preserved)
+ *    0  absent (ENOENT) or valid marker bound to a different staged key digest
+ *    1  "first" -- staged with --key-leaked before any ROTATE left
+ *    2  "late"  -- --key-leaked added on a later re-offer */
+#define LEAK_MARK_HEX (2u * KEYFILE_DIGEST_BYTES)
+#define LEAK_MARK_FIRST_LEN (LEAK_MARK_HEX + 7u) /* " first\n" */
+#define LEAK_MARK_LATE_LEN  (LEAK_MARK_HEX + 6u) /* " late\n" */
+static int leak_mark_path(const char *next_path, char *out, size_t cap)
+{
+    const int n = snprintf(out, cap, "%s.leaked", next_path);
+    if (n < 0 || (size_t)n >= cap) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return 0;
+}
+
+static int leak_mark_read(const char *next_path, const uint8_t digest[KEYFILE_DIGEST_BYTES])
+{
+    char path[PATH_MAX], want[LEAK_MARK_HEX + 1u], got[LEAK_MARK_FIRST_LEN + 2u];
+    if (leak_mark_path(next_path, path, sizeof path) != 0) {
+        return -1;
+    }
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+        if (errno == ENOENT) { return 0; }
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        const int e = errno;
+        (void)close(fd);
+        errno = e;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        (void)close(fd);
+        errno = EINVAL;
+        return -1;
+    }
+    if (st.st_uid != geteuid() || (st.st_mode & 077) != 0) {
+        (void)close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    if (st.st_size != (off_t)LEAK_MARK_FIRST_LEN && st.st_size != (off_t)LEAK_MARK_LATE_LEN) {
+        (void)close(fd);
+        errno = EINVAL;
+        return -1;
+    }
+    const size_t expect_len = (size_t)st.st_size;
+    memset(got, 0, sizeof got);
+    size_t have = 0;
+    for (;;) {
+        const ssize_t r = read(fd, got + have, sizeof got - have);
+        if (r < 0 && errno == EINTR) { continue; }
+        if (r < 0) {
+            const int e = errno;
+            (void)close(fd);
+            errno = e;
+            return -1;
+        }
+        if (r == 0) { break; }
+        have += (size_t)r;
+        if (have >= sizeof got) { break; }
+    }
+    (void)close(fd);
+    if (have != expect_len) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (size_t i = 0; i < LEAK_MARK_HEX; i++) {
+        const char ch = got[i];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+            errno = EINVAL;
+            return -1;
+        }
+    }
+    int kind = 0;
+    if (have == LEAK_MARK_FIRST_LEN && memcmp(got + LEAK_MARK_HEX, " first\n", 7u) == 0) {
+        kind = 1;
+    } else if (have == LEAK_MARK_LATE_LEN && memcmp(got + LEAK_MARK_HEX, " late\n", 6u) == 0) {
+        kind = 2;
+    } else {
+        errno = EINVAL;
+        return -1;
+    }
+    (void)sodium_bin2hex(want, sizeof want, digest, KEYFILE_DIGEST_BYTES);
+    if (memcmp(got, want, LEAK_MARK_HEX) != 0) {
+        return 0;
+    }
+    return kind;
+}
+
+static void leak_mark_clear(const char *prog, const char *next_path)
+{
+    const int saved = errno;
+    char path[PATH_MAX];
+    if (leak_mark_path(next_path, path, sizeof path) == 0) {
+        if (unlink(path) != 0 && errno != ENOENT) {
+            fprintf(stderr, "%s: warning: could not remove %s (%s)\n", prog, path, strerror(errno));
+        }
+    }
+    errno = saved;
+}
+
+/* Write <key>.next.leaked atomically via temp file + fsync + close + rename +
+ * parent dir fsync. Returns 0 on success, -1 on failure with errno preserved. */
+static int leak_mark_write(const char *next_path, const uint8_t digest[KEYFILE_DIGEST_BYTES], int late)
+{
+    char path[PATH_MAX], tmp[PATH_MAX + 64], line[LEAK_MARK_FIRST_LEN + 1u];
+    if (leak_mark_path(next_path, path, sizeof path) != 0) {
+        return -1;
+    }
+    const int tn = snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
+    if (tn < 0 || (size_t)tn >= sizeof tmp) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    (void)sodium_bin2hex(line, LEAK_MARK_HEX + 1u, digest, KEYFILE_DIGEST_BYTES);
+    const char *suffix = late ? " late\n" : " first\n";
+    const size_t slen = strlen(suffix);
+    memcpy(line + LEAK_MARK_HEX, suffix, slen);
+    const size_t len = LEAK_MARK_HEX + slen;
+
+    int fd = -1;
+    for (int attempt = 0; attempt < 2 && fd < 0; attempt++) {
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0 && (errno != EEXIST || unlink(tmp) != 0)) {
+            break;
+        }
+    }
+    if (fd < 0) {
+        return -1;
+    }
+    int saved = 0;
+    int bad = 0;
+    size_t done = 0;
+    while (done < len) {
+        const ssize_t w = write(fd, line + done, len - done);
+        if (w < 0 && errno == EINTR) { continue; }
+        if (w <= 0) {
+            saved = (w < 0) ? errno : EIO;
+            bad = 1;
+            break;
+        }
+        done += (size_t)w;
+    }
+    if (!bad && fsync(fd) != 0) {
+        saved = errno;
+        bad = 1;
+    }
+    if (close(fd) != 0 && !bad) {
+        saved = errno;
+        bad = 1;
+    }
+    if (bad) {
+        (void)unlink(tmp);
+        errno = saved;
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        saved = errno;
+        (void)unlink(tmp);
+        errno = saved;
+        return -1;
+    }
+    if (keyfile_fsync_parent_dir(path) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+/* Remove a stale marker once the staged key it described is gone. */
+static void leak_mark_tidy(const char *prog, const char *next_path)
+{
+    const int e = errno;
+    struct stat st;
+    if (lstat(next_path, &st) != 0 && errno == ENOENT) {
+        leak_mark_clear(prog, next_path);
+    }
+    errno = e;
+}
 static char g_open_why[96];
 
 static void open_failed_before_key(const char *what, const char *detail)
@@ -485,6 +679,18 @@ static int get_pass(const char *prog, const char *sub, const char *path, int pro
                             "would not give the same passphrase -- remove the carriage return)\n",
                     prog, sub, path);
             return EX_CONFIG;
+        }
+        if (r == EX_OK && fresh) {
+            for (size_t i = 0; i < *out_len; i++) {
+                if ((*out)[i] < 0x20u || (*out)[i] == 0x7Fu) {
+                    authd_secret_free(*out, *out_len);
+                    *out = NULL;
+                    *out_len = 0;
+                    fprintf(stderr, "%s %s: %s: passphrase-has-control-byte (control characters cannot be "
+                                    "typed at --passphrase-prompt; remove them)\n", prog, sub, path);
+                    return EX_CONFIG;
+                }
+            }
         }
         return r;
     }
@@ -784,6 +990,7 @@ static int client_republish_pub(const char *prog, const char *sub, const client_
         fprintf(stderr, "%s %s: %s could not be updated; it still names the OLD key\n", prog, sub, pub_path);
         return -1;
     }
+    (void)keyfile_fsync_parent_dir(pub_path);
     return 0;
 }
 
@@ -933,7 +1140,7 @@ static int client_restage_opened(const char *prog, const char *sub, const char *
         fprintf(stderr, "%s %s: %s holds the staged key but had stopped being this user's alone; %s\n",
                 prog, sub, next_path,
                 ok ? "it is written again, owner-only" : "it could not be written again: correct its owner and mode");
-        return 1;
+        return ok ? 1 : 2;
     }
     /* V4-373 (F839, F843): changed, or not readable -- either way the
      * staged key is written, to a file of its own first, and what has the
@@ -979,6 +1186,7 @@ static int client_resolve_key_locked(const char *prog, const char *sub, const cl
      * .ek and leaves it alone. */
     const int next_present = next_seen && path_exists(next_path);
     g_resolve_kept_next = 0;
+    g_resolve_completed = 0;
 
     /* The ordinary case: no interrupted rotation, so open .ek and go. */
     if (!next_present) {
@@ -1074,9 +1282,13 @@ static int client_resolve_key_locked(const char *prog, const char *sub, const cl
              * tries both again. This login goes ahead with the live key. */
             const int held = client_restage_opened(prog, sub, next_path, a->key_path, next_digest, next_sealed,
                                                    next_sealed_len);   /* F830 */
-            if (held) {
+            if (held == 1) {
                 fprintf(stderr, "%s %s: the interrupted rotation is NOT completed: %s is kept, and the next "
                                 "run will try again. It holds the live key\n", prog, sub, next_path);
+            } else if (held == 2) {
+                fprintf(stderr, "%s %s: the interrupted rotation is NOT completed: %s holds the live key, "
+                                "but its owner or mode is unsafe -- fix it before the next run\n",
+                        prog, sub, next_path);
             } else {
                 /* V4-374 (F848): "It holds the live key" was said here of a
                  * file the line before had said was not known to. */
@@ -1084,7 +1296,7 @@ static int client_resolve_key_locked(const char *prog, const char *sub, const cl
                                 "the live key (see above). The key this run opened is the live one; no file "
                                 "is known to hold it\n", prog, sub, next_path);
             }
-            g_resolve_kept_next = held ? 1 : 2;   /* V4-375 (F853): rotate says which */
+            g_resolve_kept_next = (held == 1) ? 1 : 2;   /* V4-375 (F853): rotate says which */
             memcpy(kp_out, &next_kp, sizeof next_kp);
             memset(&next_kp, 0, sizeof next_kp);
             rc = EX_OK;
@@ -1101,7 +1313,7 @@ static int client_resolve_key_locked(const char *prog, const char *sub, const cl
                 const int held = client_restage_opened(prog, sub, next_path, a->key_path, next_digest,
                                                        next_sealed, next_sealed_len);
                 (void)failed(prog, sub, next_path, keyfile_status_name(ps));
-                if (held) {
+                if (held == 1) {
                     /* V4-374 (F847): after a restage that worked, the line
                      * below said "it is not the key the daemon accepted" of
                      * the only file that held it. */
@@ -1109,6 +1321,14 @@ static int client_resolve_key_locked(const char *prog, const char *sub, const cl
                                     "daemon accepted could not be written to %s. %s is KEPT and holds that "
                                     "key again -- do not remove it: the next run completes the rotation. "
                                     "The .pub already names the accepted key\n",
+                            prog, sub, next_path, a->key_path, next_path);
+                    break;
+                }
+                if (held == 2) {
+                    fprintf(stderr, "%s %s: %s changed while the daemon was asked about it, and the key the "
+                                    "daemon accepted could not be written to %s. %s holds that key, but its "
+                                    "owner or mode is unsafe -- fix it before the next run. The .pub already "
+                                    "names the accepted key\n",
                             prog, sub, next_path, a->key_path, next_path);
                     break;
                 }
@@ -1122,15 +1342,46 @@ static int client_resolve_key_locked(const char *prog, const char *sub, const cl
                 const int held = client_restage_opened(prog, sub, next_path, a->key_path, next_digest,
                                                        next_sealed, next_sealed_len);   /* F830 */
                 (void)failed(prog, sub, a->key_path, "cannot-complete-rename");
-                if (!held) {   /* V4-374 (F848) */
-                    fprintf(stderr, "%s %s: %s is NOT known to hold the key the daemon accepted (see above)\n",
-                            prog, sub, next_path);
+                if (held != 1) {   /* V4-374 (F848) */
+                    fprintf(stderr, "%s %s: %s %s\n",
+                            prog, sub, next_path,
+                            held == 2 ? "holds the key the daemon accepted, but its owner or mode is unsafe -- fix it before the next run"
+                                      : "is NOT known to hold the key the daemon accepted (see above)");
                 }
                 break;
             }
         }
         fprintf(stderr, "%s %s: completed the interrupted rotation; %s now holds the live key\n",
                 prog, sub, a->key_path);
+        {
+            errno = 0;
+            const int mark = leak_mark_read(next_path, next_digest);
+            if (mark == 1) {
+                fprintf(stderr, "%s %s: that rotation was run with --key-leaked: the daemon was asked to end "
+                                "this device's tokens and its unexchanged login codes, and this user's unused "
+                                "recovery codes and enrollment tickets (a daemon older than V4-384 ends fewer "
+                                "of these). Mint new recovery codes\n", prog, sub);
+                leak_mark_clear(prog, next_path);
+            } else if (mark == 2) {
+                fprintf(stderr, "%s %s: --key-leaked was asked for only when that rotation's key was offered "
+                                "a second time, and the daemon may have taken the first offer, made without "
+                                "it: tokens and recovery codes from the old key may still be valid. To be "
+                                "sure, rotate again with --key-leaked\n", prog, sub);
+                leak_mark_clear(prog, next_path);
+            } else if (mark < 0) {
+                fprintf(stderr, "%s %s: %s.leaked could not be verified (%s); it is NOT known whether that "
+                                "rotation ran with --key-leaked, and the file was left in place. If the old "
+                                "key may have leaked, rotate again with --key-leaked\n",
+                        prog, sub, next_path, strerror(errno));
+            } else {
+                fprintf(stderr, "%s %s: nothing records that rotation as one run with --key-leaked (a version "
+                                "of this program older than V4-384 records nothing): if it was, it ended this "
+                                "device's tokens and this user's unused recovery codes, so mint new ones; if "
+                                "it was not, they are still valid\n", prog, sub);
+                leak_mark_clear(prog, next_path);
+            }
+        }
+        g_resolve_completed = 1;
         memcpy(kp_out, &next_kp, sizeof next_kp);
         memset(&next_kp, 0, sizeof next_kp);
         rc = EX_OK;
@@ -1196,7 +1447,7 @@ static int client_resolve_key(const char *prog, const char *sub, const client_ar
      * PATH_MAX - 1 bytes it came out equal to the key's own path, and the
      * "leftover .ek.next" rotate then deleted was the live key. */
     const int nn = snprintf(next_path, next_cap, "%s.next", a->key_path);
-    if (nn < 0 || (size_t)nn >= next_cap) {
+    if (nn < 0 || (size_t)nn + sizeof(".leaked") - 1u >= next_cap) {
         (void)failed(prog, sub, a->key_path, "path-too-long");
         return EX_CONFIG;   /* F558: a --key whose names do not fit is a path that cannot be used */
     }
@@ -1346,8 +1597,13 @@ static int rotate_drop_unsent(const char *prog, const char *next_path,
  * answer was thrown away, and "is KEPT" followed "could not be put back". */
 static const char *kept_so(int held)
 {
-    return held ? "is KEPT so the next run can resolve it"
-                : "is NOT known to hold the staged key (see above)";
+    if (held == 1) {
+        return "is KEPT so the next run can resolve it";
+    }
+    if (held == 2) {
+        return "holds the staged key, but its owner or mode is unsafe -- fix it before the next run";
+    }
+    return "is NOT known to hold the staged key (see above)";
 }
 
 /* The lock taken inside is dropped on every way out, by the one caller. */
@@ -1444,19 +1700,25 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
     if (reoffer) {
         mldsa_keypair_t same_kp;
         memset(&same_kp, 0, sizeof same_kp);
-        if (keyfile_open(next_path, a.hid, a.hid_len, (const char *)pass, pass_len, &same_kp, NULL) == KEYFILE_OK) {
+        uint8_t same_digest[KEYFILE_DIGEST_BYTES];
+        if (keyfile_open_digest(next_path, a.hid, a.hid_len, (const char *)pass, pass_len, &same_kp, NULL,
+                                same_digest) == KEYFILE_OK) {
             const int same = memcmp(same_kp.public_key, old_kp.public_key, sizeof same_kp.public_key) == 0;
             mldsa_keypair_free(&same_kp);
             if (same) {
-                if (unlink(next_path) != 0 && errno != ENOENT) {
+                const int dropped = rotate_drop_unsent(prog, next_path, same_digest);
+                if (dropped == 0) {
                     authd_secret_free(pass, pass_len);
                     mldsa_keypair_free(&old_kp);
                     fprintf(stderr, "%s rotate: %s is a copy of the live key in %s, and it could not be removed; "
                                     "remove it by hand and rotate\n", prog, next_path, a.key_path);
                     return EX_FAIL;
                 }
-                fprintf(stderr, "%s rotate: %s was a copy of the live key in %s, not a key a rotation staged; "
-                                "it is removed and a new key is made\n", prog, next_path, a.key_path);
+                leak_mark_tidy(prog, next_path);
+                if (dropped == 1 || dropped == 3) {
+                    fprintf(stderr, "%s rotate: %s was a copy of the live key in %s, not a key a rotation staged; "
+                                    "it is removed and a new key is made\n", prog, next_path, a.key_path);
+                }
                 reoffer = 0;
             }
         }
@@ -1508,6 +1770,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
         rc = client_seal_new_identity(prog, "rotate", next_path, pub_tmp, a.hid, a.hid_len,
                                       (const char *)pass, pass_len, new_pk);
         if (rc != EX_OK) {
+            leak_mark_tidy(prog, next_path);
             authd_secret_free(pass, pass_len);
             mldsa_keypair_free(&old_kp);
             return rc;
@@ -1564,7 +1827,36 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
                                  : aside[0] != '\0' ? "What was there is now "
                                                     : "Nothing is there now: rotate again",   /* F844 */
                 (ds == KEYFILE_OK && aside[0] != '\0') ? aside : "");
+        leak_mark_tidy(prog, next_path);
         return EX_FAIL;
+    }
+    /* Persist --key-leaked beside the staged key before anything is sent, so a
+     * plain rotate retry after a lost reply keeps AUTHMSG_FLAG_ROTATE_DROP_TOKENS. */
+    errno = 0;
+    const int leak_mark = reoffer ? leak_mark_read(next_path, next_digest) : 0;
+    const int leak_err = errno;
+    if (reoffer && leak_mark < 0 && !a.key_leaked) {
+        mldsa_keypair_free(&old_kp);
+        mldsa_keypair_free(&new_kp);
+        free(next_sealed);
+        (void)unlink(pub_tmp);
+        fprintf(stderr, "%s rotate: not rotating: %s.leaked could not be verified (%s). Refusing a plain "
+                        "re-offer that might drop --key-leaked; inspect or remove %s.leaked, or run rotate "
+                        "--key-leaked explicitly\n", prog, next_path, strerror(leak_err), next_path);
+        return EX_FAIL;
+    }
+    const int leak = a.key_leaked || leak_mark > 0;
+    if (!reoffer) {
+        leak_mark_clear(prog, next_path);   /* remove any marker from an earlier staged key */
+    }
+    if (a.key_leaked && leak_mark <= 0 && leak_mark_write(next_path, next_digest, reoffer) != 0) {
+        fprintf(stderr, "%s rotate: warning: --key-leaked could not be recorded beside %s (%s): if this "
+                        "rotation gets no reply, run rotate --key-leaked again, not a plain rotate\n",
+                prog, next_path, strerror(errno));
+    }
+    if (reoffer && leak_mark > 0 && !a.key_leaked) {
+        fprintf(stderr, "%s rotate: the rotation that staged %s was run with --key-leaked, so this one "
+                        "asks the daemon for the same\n", prog, next_path);
     }
     if (reoffer) {
         /* The staged key's public half, for the .pub an ACK publishes. */
@@ -1629,6 +1921,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
                     : "the session did not open");
         }
         free(next_sealed);   /* after the comparison above (F841) */
+        leak_mark_tidy(prog, next_path);
         return rc;
     }
 
@@ -1638,7 +1931,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
     rc = EX_FAIL;
 
     const cc_status_t bs = cc_rotate_build(cs.cc, &new_kp,
-                                           a.key_leaked ? (uint8_t)AUTHMSG_FLAG_ROTATE_DROP_TOKENS : (uint8_t)0u,
+                                           leak ? (uint8_t)AUTHMSG_FLAG_ROTATE_DROP_TOKENS : (uint8_t)0u,
                                            tx, sizeof tx, &n);
     mldsa_keypair_free(&old_kp);   /* both signatures are made */
     mldsa_keypair_free(&new_kp);
@@ -1648,7 +1941,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
         if (reoffer) {
             const int held = client_restage_opened(prog, "rotate", next_path, a.key_path, next_digest, next_sealed, next_sealed_len);   /* F841 */
             fprintf(stderr, "%s rotate: %s, staged by an earlier rotation, %s\n", prog, next_path,
-                    held ? "is KEPT" : kept_so(0));
+                    held == 1 ? "is KEPT" : kept_so(held));
         } else if (rotate_drop_unsent(prog, next_path, next_digest) == 0) {
             rotate_say_kept(prog, next_path);
         }
@@ -1693,7 +1986,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
         if (rs == CC_ERR_SESSION || rs == CC_ERR_FRAME) {
             const int held = client_restage_opened(prog, "rotate", next_path, a.key_path, next_digest, next_sealed, next_sealed_len);
             fprintf(stderr, "%s rotate: the reply did not authenticate; %s %s\n",
-                    prog, next_path, held ? "is KEPT" : kept_so(0));
+                    prog, next_path, held == 1 ? "is KEPT" : kept_so(held));
             goto out;
         }
         if (rs == CC_ERR_REFUSED || rs == CC_ERR_MESSAGE) {
@@ -1726,7 +2019,8 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
             const int held = client_restage_opened(prog, "rotate", next_path, a.key_path, next_digest, next_sealed, next_sealed_len);
             fprintf(stderr, "%s rotate: the ACK names a different handle or key -- "
                             "NOT promoting %s%s\n", prog, next_path,
-                    held ? "" : ", which is NOT known to hold the staged key (see above)");
+                    held == 1 ? "" : (held == 2 ? ", and its owner or mode is unsafe (see above)"
+                                                : ", which is NOT known to hold the staged key (see above)"));
             goto out;
         }
         /* Replace the device's own .pub so it does not go on naming a key the
@@ -1745,11 +2039,13 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
              * the new key; it is in .ek.next, which the next login finds
              * live and promotes, publishing the .pub first. Promoted here,
              * nothing would ever have published it, and this exited 0. */
-            if (!client_restage_opened(prog, "rotate", next_path, a.key_path, next_digest, next_sealed, next_sealed_len)) {
+            const int held = client_restage_opened(prog, "rotate", next_path, a.key_path, next_digest, next_sealed, next_sealed_len);
+            if (held != 1) {
                 /* V4-374 (F848) */
                 fprintf(stderr, "%s rotate: the key rotated at the daemon but %s could not be updated; it "
-                                "still names the OLD key, and %s is NOT known to hold the new key (see "
-                                "above)\n", prog, pub_path, next_path);
+                                "still names the OLD key, and %s %s\n", prog, pub_path, next_path,
+                        held == 2 ? "holds the new key, but its owner or mode is unsafe -- fix it before the next run"
+                                  : "is NOT known to hold the new key (see above)");
                 goto out;
             }
             fprintf(stderr, "%s rotate: the key rotated at the daemon but %s could not be updated; it "
@@ -1757,6 +2053,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
                             "completes the rotation\n", prog, pub_path, next_path);
             goto out;
         }
+        (void)keyfile_fsync_parent_dir(pub_path);
         const keyfile_status_t ps = client_promote_opened(prog, "rotate", next_path, a.key_path, next_digest,
                                                           next_sealed, next_sealed_len);
         if (ps == KEYFILE_ERR_CHANGED) {
@@ -1767,12 +2064,20 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
              * V4-373 (F838): so it is put back at .ek.next, if it can be. */
             const int held = client_restage_opened(prog, "rotate", next_path, a.key_path, next_digest, next_sealed, next_sealed_len);
             (void)failed(prog, "rotate", next_path, keyfile_status_name(ps));
-            if (held) {
+            if (held == 1) {
                 /* V4-374 (F847): as F645 says it at the exit below. */
                 fprintf(stderr, "%s rotate: the key ROTATED at the daemon, and %s names the new key, but %s "
                                 "changed while the daemon was asked and the new key could not be written to "
                                 "%s, which still holds the old one. %s is KEPT and holds the new key again "
                                 "-- do not remove it: the next login completes the rotation\n",
+                        prog, pub_path, next_path, a.key_path, next_path);
+                goto out;
+            }
+            if (held == 2) {
+                fprintf(stderr, "%s rotate: the key ROTATED at the daemon, and %s names the new key, but %s "
+                                "changed while the daemon was asked and the new key could not be written to "
+                                "%s, which still holds the old one. %s holds the new key, but its owner or "
+                                "mode is unsafe -- fix it before the next login\n",
                         prog, pub_path, next_path, a.key_path, next_path);
                 goto out;
             }
@@ -1786,13 +2091,15 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
         if (ps != KEYFILE_OK) {
             const int held = client_restage_opened(prog, "rotate", next_path, a.key_path, next_digest, next_sealed, next_sealed_len);
             (void)failed(prog, "rotate", a.key_path, "cannot-replace-key");
-            if (!held) {
+            if (held != 1) {
                 /* V4-373 (F838): "is KEPT and holds the new key" was said
                  * here of a file the line before had just said was not
                  * known to hold it. */
                 fprintf(stderr, "%s rotate: the key ROTATED at the daemon, and %s names the new key. %s still "
-                                "holds the old one, which no longer authenticates, and %s is NOT known to "
-                                "hold the new key (see above)\n", prog, pub_path, a.key_path, next_path);
+                                "holds the old one, which no longer authenticates, and %s %s\n",
+                        prog, pub_path, a.key_path, next_path,
+                        held == 2 ? "holds the new key, but its owner or mode is unsafe -- fix it before the next login"
+                                  : "is NOT known to hold the new key (see above)");
                 goto out;
             }
             /* F645 (V4-338): what that leaves, as F583 says it one step
@@ -1808,10 +2115,23 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
         printf("%s\n", a.key_path);
         fprintf(stderr, "%s rotate: %s now holds the new key; the old one no longer "
                         "authenticates\n", prog, a.key_path);
-        if (a.key_leaked) {
-            fprintf(stderr, "%s rotate: --key-leaked: the daemon ended this device's tokens and its "
-                            "unexchanged login codes, and this user's unused recovery codes. Log in "
+        leak_mark_clear(prog, next_path);
+        if (leak) {
+            fprintf(stderr, "%s rotate: --key-leaked: the daemon was asked to end this device's tokens and "
+                            "its unexchanged login codes, and this user's unused recovery codes and "
+                            "enrollment tickets (a daemon older than V4-384 ends fewer of these). Log in "
                             "again, and mint new recovery codes\n", prog);
+        } else if (reoffer) {
+            fprintf(stderr, "%s rotate: this rotation offered again the key an earlier rotation staged, and "
+                            "ended no tokens or recovery codes; the earlier one did not take effect, so "
+                            "neither did it. Tokens and recovery codes obtained with the old key are still "
+                            "valid. If the old key may be in someone else's hands, rotate again with "
+                            "--key-leaked, or have the device revoked\n", prog);
+        } else if (g_resolve_completed) {
+            fprintf(stderr, "%s rotate: this rotation ended no tokens or recovery codes. An earlier "
+                            "rotation was finished first: what that one ended is said above. If the old "
+                            "key may be in someone else's hands, rotate again with --key-leaked, or have "
+                            "the device revoked\n", prog);
         } else {
             /* F868: said every time, because the rotation that needs it is
              * the one whose operator does not know to ask. */
@@ -1824,6 +2144,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
 out:
     free(next_sealed);
     (void)unlink(pub_tmp);
+    leak_mark_tidy(prog, next_path);
     client_say_bye(&cs);
     return rc;
 }
@@ -1849,7 +2170,9 @@ static void client_usage(const char *prog)
             "A rotation retires the old key and nothing else: tokens and recovery codes that\n"
             "were obtained with it stay valid. rotate --key-leaked asks the daemon to end\n"
             "this device's tokens and unexchanged login codes and this user's unused recovery\n"
-            "codes as well; use it when a copy of the old key may be in someone else's hands.\n"
+            "codes and enrollment tickets as well; use it when a copy of the old key may be\n"
+            "in someone else's hands. The request is recorded in <key>.next.leaked until the\n"
+            "rotation is finished, so a retry after a lost reply asks for the same.\n"
             "--unix reaches the proxy-facing socket, which speaks WebSocket; --port is the\n"
             "raw loopback listener an operator reaches through an SSH tunnel. Add --proxy-v2\n"
             "when the daemon's proxy_protocol is v2 -- normally a TLS proxy supplies that\n"

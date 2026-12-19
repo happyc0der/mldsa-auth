@@ -237,6 +237,12 @@ keyfile_status_t keyfile_staged_is(const char *path, const uint8_t expect[KEYFIL
 #define KEYFILE_ASIDE_NAMES 100
 keyfile_status_t keyfile_displace(const char *path, char *aside, size_t aside_cap);
 
+/* Sync the parent directory of `path` (opened O_RDONLY | O_DIRECTORY |
+ * O_CLOEXEC | O_NONBLOCK). Returns 0 on success (or when the filesystem
+ * reports EINVAL/ENOTSUP/EROFS for directory fsync), -1 otherwise with errno
+ * preserved. */
+int keyfile_fsync_parent_dir(const char *path);
+
 /* V4-373 (F839, F843): write the sealed envelope `buf` at `path`, whatever
  * is there now; what was there is moved aside as keyfile_displace moves it
  * (`aside`, empty when nothing was). The bytes are written to a private

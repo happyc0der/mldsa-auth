@@ -259,6 +259,11 @@ ev_action_t authd_conn_on_addr(void *user, authd_slot_t *slot);
  * to `user`, and returns how many were closed. Req 9's "live connections MUST
  * be closed" half: revoking the row is not enough while a session is open. */
 size_t authd_app_close_handle(authd_app_t *app, const uint8_t *handle, size_t handle_len);
+/* Like authd_app_close_handle, but leaves `except_slot` open (used when a
+ * --key-leaked ROTATE closes concurrent sessions for the same handle while
+ * still delivering ROTATE_ACK on the rotating slot). */
+size_t authd_app_close_handle_except(authd_app_t *app, const uint8_t *handle, size_t handle_len,
+                                     const authd_slot_t *except_slot);
 size_t authd_app_close_user(authd_app_t *app, const uint8_t *user_id, size_t user_id_len);
 
 /* Runs the periodic sweep when due (TOKEN_SWEEP_INTERVAL_MS), logging the

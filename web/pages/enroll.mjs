@@ -11,7 +11,8 @@ document.getElementById('passphrase').addEventListener('input', () => {
   const why = Object.entries(REASONS).filter(([bit]) => v.reasons & Number(bit)).map(([, t]) => t);
   meter.textContent = v.ok ? `acceptable (~${v.bits} bits estimated)`
     : ['', 'not valid text', 'too long', `too short (${v.codePoints} of 12 characters)`,
-       'a common password', `too predictable (~${v.bits} bits${why.length ? ': ' + why.join(', ') : ''})`][v.verdict];
+       'a common password', `too predictable (~${v.bits} bits${why.length ? ': ' + why.join(', ') : ''})`,
+       'contains a control character'][v.verdict];
 });
 document.body.dataset.ready = '1';
 

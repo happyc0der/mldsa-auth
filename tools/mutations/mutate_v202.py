@@ -25,8 +25,8 @@ M = {
              "    /* MUTATION SC3 */\n")],
     "SC4": [(AC, "    c->code_at_ms = rotate_clock(app);\n    c->stage = CONN_STAGE_SERVING;\n",
              "    /* MUTATION SC4 */\n    c->stage = CONN_STAGE_SERVING;\n")],
-    "SC5": [(CL, "                if (unlink(next_path) != 0 && errno != ENOENT) {\n                    authd_secret_free(pass, pass_len);\n",
-             "                if (unlink(next_path) != 0 && errno != ENOENT && 0) { /* MUTATION SC5 */\n                    authd_secret_free(pass, pass_len);\n")],
+    "SC5": [(CL, "                if (dropped == 0) {\n                    authd_secret_free(pass, pass_len);\n",
+             "                if (dropped == 0 && 0) { /* MUTATION SC5 */\n                    authd_secret_free(pass, pass_len);\n")],
 }
 
 def main():

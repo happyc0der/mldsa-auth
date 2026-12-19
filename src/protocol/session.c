@@ -245,7 +245,7 @@ static bool ranges_overlap(const uint8_t *a, size_t a_len, const uint8_t *b, siz
     }
     const uintptr_t a0 = (uintptr_t)a;
     const uintptr_t b0 = (uintptr_t)b;
-    return a0 < b0 + b_len && b0 < a0 + a_len;
+    return (a0 <= b0) ? ((b0 - a0) < a_len) : ((a0 - b0) < b_len);
 }
 
 session_status_t session_seal(session_t *s, const uint8_t *pt, size_t pt_len, uint8_t *out,

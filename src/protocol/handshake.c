@@ -1063,6 +1063,32 @@ handshake_status_t handshake_responder_create_server_hello(handshake_ctx_t *ctx,
     memset(th_client_auth, 0, sizeof(th_client_auth));
     memset(handshake_id, 0, sizeof(handshake_id));
 
+    /* Check global replay-ledger capacity (after sweeping expired slots)
+     * BEFORE running X25519 keygen/DH, ML-KEM-768 encaps, or ML-DSA-65
+     * signing. Independent of peer identity, so Req 6 uniformity holds.
+     * handshake_pending_insert() below remains the authoritative commit. */
+    if (!store_usable(ctx->pending)) {
+        goto fail;
+    }
+    if (store_now(ctx->pending) == UINT64_MAX) {
+        result = HANDSHAKE_ERR_INTERNAL;
+        goto fail;
+    }
+    handshake_pending_sweep(ctx->pending);
+    {
+        bool have_free = false;
+        for (size_t i = 0; i < ctx->pending->capacity; i++) {
+            if (ctx->pending->slots[i].state == PENDING_SLOT_FREE) {
+                have_free = true;
+                break;
+            }
+        }
+        if (!have_free) {
+            result = HANDSHAKE_ERR_RESOURCE_EXHAUSTED;
+            goto fail;
+        }
+    }
+
     if (kex_keypair_generate(&ctx->eph) != 0) {
         goto fail;
     }

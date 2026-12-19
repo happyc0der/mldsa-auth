@@ -1718,6 +1718,19 @@ int main(void) {
     test_p6_bounds();
     test_p7_open_cap_rule();
 
+    /* V4-384 (NEW-2): overflow-free ranges_overlap rejects SIZE_MAX without terminating session. */
+    {
+        session_pair_t p;
+        p_open_pair(&p, SESSION_PAD_BUCKET_MIN, SESSION_PAD_BUCKET_MIN);
+        uint8_t buf[128];
+        memset(buf, 0, sizeof buf);
+        size_t got = 77u;
+        CHECK(session_open(&p.b, buf, SIZE_MAX, buf + 16, 32u, &got) == SESSION_ERR_INVALID_ARG &&
+              session_get_state(&p.b) == SESSION_STATE_ACTIVE,
+              "v384 overlap: session_open handles SIZE_MAX rec_len without uintptr_t wrap");
+        sp_close(&p);
+    }
+
     handshake_pending_store_wipe(&g_store);
     keystore_wipe(&g_ks);
     mldsa_keypair_free(&g_kp_a);

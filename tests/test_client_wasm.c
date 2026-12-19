@@ -139,7 +139,33 @@ int main(void)
       CHECK(ccw_seal_new_identity((const uint8_t *)"d1weak", 6u, "zzzzzzzzzzzz", 12u, w.ek, sizeof w.ek, &w.ek_len,
                                   w.pub, sizeof w.pub, &w.pub_len) == CC_ERR_PASSPHRASE &&
                 w.ek_len == 0u && w.pub_len == 0u && sodium_is_zero(w.ek, sizeof w.ek),
-            "policy: sealing under a refused passphrase is CC_ERR_PASSPHRASE and produces nothing"); }
+            "policy: sealing under a refused passphrase is CC_ERR_PASSPHRASE and produces nothing");
+      /* V4-384 (F902): legacy identity whose passphrase now fails pp_check
+       * can rotate via ccw_seal_rotation_identity once it unlocks cur_ek. */
+      static const char LEGACY_PASS[] = "qmxvhbtrnzlw"; /* 56 bits: accepted pre-V4-85, refused today */
+      wdev_t leg, leg_next;
+      memset(&leg, 0, sizeof leg);
+      memset(&leg_next, 0, sizeof leg_next);
+      CHECK(ccw_passphrase_check(LEGACY_PASS, (uint32_t)strlen(LEGACY_PASS), NULL, NULL, NULL) != PP_OK,
+            "v384 F902: legacy passphrase fails current policy (canary)");
+      size_t lel = 0, lpl = 0;
+      CHECK(cc_seal_new_identity((const uint8_t *)"d1leg1", 6u, LEGACY_PASS, strlen(LEGACY_PASS),
+                                 CC_KDF_OPS_BROWSER, CC_KDF_MEM_BROWSER,
+                                 leg.ek, sizeof leg.ek, &lel, leg.pub, sizeof leg.pub, &lpl, NULL, NULL) == CC_OK,
+            "v384 F902: seal legacy envelope");
+      leg.ek_len = (uint32_t)lel;
+      CHECK(ccw_seal_rotation_identity((const uint8_t *)"d1leg1", 6u, leg.ek, leg.ek_len,
+                                       "wrong-passphrase-1", 18u,
+                                       leg_next.ek, sizeof leg_next.ek, &leg_next.ek_len,
+                                       leg_next.pub, sizeof leg_next.pub, &leg_next.pub_len) == CC_ERR_KEYFILE &&
+            leg_next.ek_len == 0u,
+            "v384 F902: rotation seal refuses wrong passphrase without producing an envelope");
+      CHECK(ccw_seal_rotation_identity((const uint8_t *)"d1leg1", 6u, leg.ek, leg.ek_len,
+                                       LEGACY_PASS, (uint32_t)strlen(LEGACY_PASS),
+                                       leg_next.ek, sizeof leg_next.ek, &leg_next.ek_len,
+                                       leg_next.pub, sizeof leg_next.pub, &leg_next.pub_len) == CC_OK &&
+            leg_next.ek_len > 0u && leg_next.pub_len > 0u,
+            "v384 F902: rotation seal succeeds for legacy passphrase that unlocks cur_ek"); }
 
     /* ---- the clock ---- */
     { ccw_t *h = ccw_new();

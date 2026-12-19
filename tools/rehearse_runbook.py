@@ -192,7 +192,7 @@ PRE = {
     # file step 11 made, and its .pub file beside the first one's.
     21: ["H1=$(authd_client keygen --dir ~/.mldsa-lost --passphrase-file ~/op.pass | tail -n 1)",
          "sudo authd_admin enroll-device --socket /run/mldsa-authd/admin.sock "
-         "--user returning-user --handle $H1 --pub ~/.mldsa-lost/$H1.pub | sed 's/^/lost-device enrolled: /'",
+         "--user returning-user --handle $H1 --pub ~/.mldsa-lost/$H1.pub --create | sed 's/^/lost-device enrolled: /'",
          "sudo authd_admin revoke-device --socket /run/mldsa-authd/admin.sock "
          "--handle $H1 --reason lost-laptop | sed 's/^/lost-device revoked: /'",
          "H2=$(authd_client keygen --dir ~/.mldsa-second --passphrase-file ~/op.pass | tail -n 1); "

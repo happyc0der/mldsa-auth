@@ -1947,10 +1947,21 @@ store_status_t store_rotate_key(store_t *s,
     sqlite3_finalize(st);
     if (r != STORE_OK) { tx_rollback(s); return r; }
 
+    /* Look up the owning user before drop_tokens so the same transaction can
+     * invalidate that user's unredeemed enroll_tickets and never write an
+     * anonymous key-rotate audit row if the lookup fails. */
+    uint8_t uid[STORE_ID_MAX];
+    size_t uid_len = 0;
+    r = user_of_handle(s, handle, handle_len, uid, sizeof uid, &uid_len);
+    if (r != STORE_OK) { tx_rollback(s); return r; }
+
     if (drop_tokens) {
         /* The old key leaked: its outstanding login codes go with its tokens
-         * (F163), or one held from before the rotation still becomes one. */
-        r = spend_outstanding_locked(s, NULL, 0u, handle, handle_len, 0, 0, now);
+         * (F163), and the user's unredeemed enrollment tickets go with them
+         * (a recovery code spent before the rotation had already become a
+         * 10-minute ticket; unlike device revocation, the owner is logged in
+         * on this rotating device). Other devices' login codes are left. */
+        r = spend_outstanding_locked(s, uid, uid_len, handle, handle_len, 0, 1, now);
         if (r != STORE_OK) { tx_rollback(s); return r; }
         sqlite3_stmt *dt = NULL;
         if (sqlite3_prepare_v2(s->db, "DELETE FROM tokens WHERE handle=?1;", -1, &dt, NULL) != SQLITE_OK) {
@@ -1991,11 +2002,6 @@ store_status_t store_rotate_key(store_t *s,
 
     /* The audit row carries the user, like device-enroll does: spec 15 wants
      * rotations attributable, and a NULL user_id makes them anonymous. */
-    uint8_t uid[STORE_ID_MAX];
-    size_t uid_len = 0;
-    if (user_of_handle(s, handle, handle_len, uid, sizeof uid, &uid_len) != STORE_OK) {
-        uid_len = 0;
-    }
     r = audit_append(s, "key-rotate", (uid_len > 0u) ? uid : NULL, uid_len,
                      handle, handle_len, drop_tokens ? "tokens-dropped" : "tokens-kept", now);
     if (r != STORE_OK) { tx_rollback(s); return r; }

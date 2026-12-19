@@ -4564,7 +4564,7 @@ try:
     x1 = site(f"EXCHANGE code={codehex(c1)} state=")
     u = site(f"RECOVERY-USE user={bob} code={codes[0]}")
     print("after it: VERIFY", v.split()[0:2], "EXCHANGE", x1.split()[0:2], "RECOVERY-USE", u.split()[0:2])
-    if rl != 0 or "--key-leaked: the daemon ended" not in el:
+    if rl != 0 or "--key-leaked: the daemon was asked to end" not in el:
         print("LEAK: rotate --key-leaked failed or did not say what it ended"); sys.exit(1)
     if not v.startswith("ERR") or not x1.startswith("ERR"):
         print("LEAK: after rotate --key-leaked a token or a login code from the old key still worked"); sys.exit(1)

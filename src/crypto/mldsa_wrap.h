@@ -95,9 +95,11 @@ int mldsa_verify(const uint8_t *msg, size_t msg_len,
  * has to know which one to ask for, and that is the point. It is bytes, not
  * a C string; a terminating NUL is not needed and not added.
  *
- * mldsa_sign_ctx: as mldsa_sign. On any failure it returns nonzero, and
- * sig_out (all MLDSA_SIGNATURE_MAX_BYTES of it) and *sig_len are zero where
- * they were given. A NULL ctx, ctx_len == 0 and ctx_len >
+ * mldsa_sign_ctx: as mldsa_sign. `sig_out` must not overlap `msg` or `ctx`
+ * (overlapping buffers are rejected without modifying `sig_out`, `msg`, or
+ * `ctx`). On any other failure it returns nonzero, and sig_out (all
+ * MLDSA_SIGNATURE_MAX_BYTES of it) and *sig_len are zero where they were given.
+ * A NULL ctx, ctx_len == 0 and ctx_len >
  * MLDSA_CTX_MAX_BYTES are failures.
  *
  * mldsa_verify_ctx: as mldsa_verify -- 0 if and only if `sig` is a valid

@@ -17,8 +17,8 @@ import sys, pathlib
 CL = "apps/authd/authd_cli.c"
 
 M = {
-    "AD1": [(CL, "            if (strcmp(argv[i], argv[j]) == 0) {\n                fprintf(stderr, \"%s %s: %s is given more than once\\n\", prog, sub, argv[i]);\n",
-             "            if (strcmp(argv[i], argv[j]) == 0 && 0) { /* MUTATION AD1 */\n                fprintf(stderr, \"%s %s: %s is given more than once\\n\", prog, sub, argv[i]);\n")],
+    "AD1": [(CL, "                if (strcmp(flag, argv[j]) == 0) {\n                    fprintf(stderr, \"%s %s: %s is given more than once\\n\", prog, sub, flag);\n",
+             "                if (strcmp(flag, argv[j]) == 0 && 0) { /* MUTATION AD1 */\n                    fprintf(stderr, \"%s %s: %s is given more than once\\n\", prog, sub, flag);\n")],
     "AD2": [(CL, "    if (strcmp(key, pub) == 0) {\n",
              "    if (strcmp(key, pub) == 0 && 0) { /* MUTATION AD2 */\n")],
     "AD3": [(CL, "    if (!cli_id_in_bounds(who)) {\n",

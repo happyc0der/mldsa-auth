@@ -169,8 +169,17 @@ int main(int argc, char **argv)
     CHECK(v("839201748392", &r) == PP_PREDICTABLE && (r.reasons & PP_R_ONE_CLASS) != 0u && r.est_bits == 39u,
           "predictable: 12 random digits are 39 bits, under the 60-bit floor");
 
-    CHECK(strcmp(pp_verdict_name(PP_COMMON), "common") == 0 && strcmp(pp_verdict_name(PP_PREDICTABLE), "predictable") == 0,
+    CHECK(strcmp(pp_verdict_name(PP_COMMON), "common") == 0 && strcmp(pp_verdict_name(PP_PREDICTABLE), "predictable") == 0 &&
+          strcmp(pp_verdict_name(PP_CONTROL), "control-character") == 0,
           "names: verdicts have the names a page shows");
+
+    /* V4-384 (F903): control characters (0x00..0x1F, 0x7F) are refused. */
+    CHECK(pp_check((const uint8_t *)"\x01\x03\x05\x07\x09\x0b\x0d\x0f\x11\x13\x15\x17", 12u, &r) == PP_CONTROL &&
+          pp_check((const uint8_t *)"abcdefghijk\n", 12u, &r) == PP_CONTROL &&
+          pp_check((const uint8_t *)"password\x00xyz", 12u, &r) == PP_CONTROL &&
+          pp_check((const uint8_t *)"abcdefghijk\x7f", 12u, &r) == PP_CONTROL &&
+          explains(PP_CONTROL, 12u, 0u, 0u, "contains a control character"),
+          "v384 control: control bytes (0x00..0x1F, 0x7F) are refused with PP_CONTROL (F903)");
 
     /* ---- pp_explain (V4-13d): the enrollment page's words, for the CLI ---- */
     CHECK(explains(PP_OK, 16u, 74u, 0u, "acceptable (~74 bits estimated)") &&
@@ -207,6 +216,7 @@ int main(int argc, char **argv)
             "repeated characters", "a run like abc or 321", "a keyboard walk", "one piece repeated",
             "only one kind of character", "not valid text", "too long", "a common password",
             "of 12 characters)", "too predictable (~", "acceptable (~", " bits estimated)",
+            "contains a control character",
         };
         int all = js != NULL;
         for (size_t i = 0; all && i < sizeof phrases / sizeof phrases[0]; i++) {

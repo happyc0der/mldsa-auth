@@ -740,6 +740,12 @@ static ev_action_t on_rotate(authd_app_t *app, authd_slot_t *slot, authd_conn_t 
     if (dropped > 0u) {
         authd_log_num(AUTHD_LOG_INFO, "rotate-tokens-dropped", "count", (uint64_t)dropped);
     }
+    if ((m.flags & AUTHMSG_FLAG_ROTATE_DROP_TOKENS) != 0) {
+        /* Concurrent sessions authenticated with the leaked key must not keep
+         * serving after ROTATE --key-leaked succeeds; preserve `slot` so its
+         * ROTATE_ACK is still sent. */
+        (void)authd_app_close_handle_except(app, c->handle, c->handle_len, slot);
+    }
 
     {
         uint8_t ack[AUTHMSG_ROTATE_ACK_CONTENT_LEN(STORE_ID_MAX)];
@@ -833,13 +839,17 @@ ev_action_t authd_conn_on_frame(void *user, authd_slot_t *slot, const uint8_t *p
 
 /* --- revocation reaches live sessions, not just rows --------------------- */
 
-static size_t close_matching(authd_app_t *app, const uint8_t *id, size_t id_len, int by_user)
+static size_t close_matching(authd_app_t *app, const uint8_t *id, size_t id_len, int by_user,
+                             const authd_slot_t *except_slot)
 {
     if (app == NULL || app->ev == NULL || id == NULL || id_len == 0u) {
         return 0u;
     }
     size_t closed = 0u;
     for (size_t i = 0; i < app->n_conns && i < app->ev->n_slots; i++) {
+        if (except_slot != NULL && &app->ev->slots[i] == except_slot) {
+            continue;
+        }
         authd_conn_t *c = &app->conns[i];
         /* Only a SESSION is closed: a connection whose peer has proved it
          * holds the key (V4-197, F275). `handle` and `user_id` are filled at
@@ -867,12 +877,18 @@ static size_t close_matching(authd_app_t *app, const uint8_t *id, size_t id_len,
 
 size_t authd_app_close_handle(authd_app_t *app, const uint8_t *handle, size_t handle_len)
 {
-    return close_matching(app, handle, handle_len, 0);
+    return close_matching(app, handle, handle_len, 0, NULL);
+}
+
+size_t authd_app_close_handle_except(authd_app_t *app, const uint8_t *handle, size_t handle_len,
+                                     const authd_slot_t *except_slot)
+{
+    return close_matching(app, handle, handle_len, 0, except_slot);
 }
 
 size_t authd_app_close_user(authd_app_t *app, const uint8_t *user_id, size_t user_id_len)
 {
-    return close_matching(app, user_id, user_id_len, 1);
+    return close_matching(app, user_id, user_id_len, 1, NULL);
 }
 
 void authd_app_maybe_sweep(authd_app_t *app)

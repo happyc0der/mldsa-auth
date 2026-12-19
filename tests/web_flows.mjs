@@ -403,10 +403,18 @@ try {
 
   { const weak = client.checkPassphrase('password1234');
     const good = client.checkPassphrase(PASS);
+    const ctrl = client.checkPassphrase('abcdefghijk\n');
     let threw = false;
     try { client.newIdentity('zzzzzzzzzzzz'); } catch (e) { threw = e.statusName === 'passphrase-policy'; }
-    check(!weak.ok && good.ok && good.codePoints === 28 && threw,
-          'policy: the page sees the verdict, and cannot seal under a refused passphrase'); }
+    check(!weak.ok && !ctrl.ok && ctrl.verdict === 6 && good.ok && good.codePoints === 28 && threw,
+          'policy: the page sees the verdict (including control chars), and cannot seal under a refused passphrase');
+    const cur = client.newIdentity(PASS);
+    let rotRefused = false;
+    try { client.rotateIdentity('wrong-passphrase-1', cur.handle, cur.envelope); }
+    catch (e) { rotRefused = e.statusName === 'keyfile'; }
+    const rotOk = client.rotateIdentity(PASS, cur.handle, cur.envelope);
+    check(rotRefused && rotOk.handle === cur.handle && rotOk.envelope.length === cur.envelope.length,
+          'v384 F902: rotateIdentity refuses a wrong passphrase and seals a replacement for a valid envelope'); }
 
   // F137 (V4-68): the server identity a login or a rotation trusts is the one
   // pinned at enrollment, not the one the page offers this time. Each step is

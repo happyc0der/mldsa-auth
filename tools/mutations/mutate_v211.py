@@ -21,7 +21,7 @@ LC = "apps/authd/localcli.c"
 M = {
     "SL1": [(ST, '                "UPDATE recovery_codes SET used_at=?2, used_from=\'rotated-key\'"\n                " WHERE used_at IS NULL AND user_id=(SELECT user_id FROM devices WHERE handle=?1);",',
              '                "UPDATE recovery_codes SET used_at=?2, used_from=\'rotated-key\'"\n                " WHERE 0 AND used_at IS NULL AND user_id=(SELECT user_id FROM devices WHERE handle=?1);", /* MUTATION SL1 */')],
-    "SL2": [(CL, '                                           a.key_leaked ? (uint8_t)AUTHMSG_FLAG_ROTATE_DROP_TOKENS : (uint8_t)0u,\n',
+    "SL2": [(CL, '                                           leak ? (uint8_t)AUTHMSG_FLAG_ROTATE_DROP_TOKENS : (uint8_t)0u,\n',
              '                                           (uint8_t)0u, /* MUTATION SL2 */\n')],
     "SL3": [(CL, '            fprintf(stderr, "%s rotate: tokens and recovery codes obtained with the old key are still "\n',
              '            if (0) fprintf(stderr, "%s rotate: tokens and recovery codes obtained with the old key are still " /* MUTATION SL3 */\n')],
