@@ -25222,13 +25222,71 @@ Owner-level cryptographic and policy notes (recorded, not changed here):
   frame/packet sizing and latency budgets; any future switch is an owner
   protocol-version decision.
 
-Pending (not yet executed at the time of this commit): compilation and
-runtime tests across the 5 macOS build trees, `gcc-16 -O0/-O2 -c`,
-`hand_control.py` mutation kills for `v214`/`v215` and re-anchored/owed
-mutants, offline Docker `mldsa-linux` verification, and Wave 2 red-team
-audit. Results will be appended after Sub-phase 2B/2C complete.
+Pending at the time of V4-386 (completed in V4-388 below except Wave 2 red-team
+audit and post-push CI/rehearse/Nightly).
 
 Counts: 1028 mutations, 185 campaigns, 1083 anchors; 925 findings (F148,
 F151, F152, F156, F288, F398, F419, F435, F436, F451, F453, F511, F549,
 F585, F609, F636, F644, F872, F892, F893, F897, F900, F901, F904, F908,
 F910 and F911 open); spec v1.137, 202 errata; 70 tests.
+
+## V4-387 — Shard nightly matrix, close F914, and streamline README
+
+- Added `tools/nightly_shard.py` to LPT-shard all 184 Linux mutation
+  campaigns into 16 balanced shards (weights 107–108), keeping `v35` in
+  `mutations-macos`, reducing nightly from ~200 jobs to ~32.
+- Closed `F914` across `.github/workflows/{ci,nightly,bench}.yml`,
+  `tests/deploy_checks.sh`, and `tests/offline_build.sh` (Docker image
+  pulls remain unretried). Fixed column-0 heredoc YAML bug in `ci.yml`.
+- Streamlined `README.md` top navigation section and removed AI
+  attribution from `docs/review/README.md`.
+
+## V4-388 — Fix v214 LF1/LM2 oracles and record Sub-phase 2B verification
+
+Two `v214` failures in the initial macOS ASan run (13/15 killed, 2 survived)
+were diagnosed and fixed:
+
+- **`LF1` (`tests/test_handshake.c`, `tools/mutations/spec_v214.txt`):**
+  the ledger-full test originally passed a valid `out_cap`, so mutating
+  away the early capacity check fell through to `goto fail;` which also
+  zeroed `eph.private_key`/`ss_kem` after signing. Passing `out_cap = 1u`
+  now distinguishes the early `RESOURCE_EXHAUSTED` check from post-sign
+  `INVALID_ARG`.
+- **`LM2` (`tools/mutations/spec_v214.txt`):** the `rl_m` (`exit(26)`,
+  `"group/world-accessible"`) marker check runs before `rl_s`/`rsb`
+  (`"symlinked"`), so `spec_v214.txt` now expects that line.
+
+Verified Sub-phase 2B results (all unpiped, Standing Rules 1–3):
+
+- **macOS (`v384_verify.sh` + `test_handshake` recheck):** `gcc-16 -O0/-O2 -c`
+  passed on all touched C files (including `tests/test_handshake.c` after
+  the `LF1` fix). Sanitizer link checks passed (`build-asan-p` 46/46,
+  `build-ubsan-p` 47/47). `ctest` passed: `build-p` 65/65 (418.94 s),
+  `build-asan-p` 65/65 (441.03 s), `build-ubsan-p` 65/65 (420.21 s),
+  `build-wasm-p` 3/3 (0.46 s), `build-fuzz-p -L fuzz` 36/36 (376.12 s);
+  rebuilt `test_handshake` passed on `build-p` (1.79 s), `build-asan-p`
+  (2.93 s), and `build-ubsan-p` (1.76 s). Secret scan: 167 files scanned,
+  0 violations (16 token-only), controls C1–C8 passed.
+- **WASM + Node integration:** `wasm_interop.mjs` passed (Argon2id 3/64 MiB:
+  126.0 ms; login round trip: 133.3 ms); `web_flows.mjs` passed (26.98 s,
+  including `F902` `rotateIdentity`); `site_sessions.mjs` passed.
+- **macOS ASan mutations:** `v214` 15/15 killed (`LK1` 2, `RC1` 2, `OV1` 1,
+  `OV2` 1, `OV3` 4, `TY1` 1, `PC1` 1, `CW1` 1, `LM1` 1, `LM3`–`LM6` 1 each
+  in initial run; `LF1` 1 and `LM2` 1 on recheck, clean suite 63 passed);
+  `v215` 11/11 killed (`RL1` 3, `RL2` 5, `RL3` 2, `EV1` 7, `EV2` 2, `EV3` 2,
+  `CK1` 2, `WN1`–`WN3` 2 each, `AC1` 1, clean suite 63 passed), `residue: none`.
+  Nine re-anchored `hand_control.py` checks (`v56 MB14`, `v166 TS7`,
+  `v167 RS2`, `v192 RG2`, `v54 WA4`, `v158 PO1`, `v70 RK1`, `v211 SL1`,
+  `v148 LD1`) all reported `KILLED` with byte-exact restore and clean rebuild.
+- **Offline Docker Linux (`mldsa-linux`, GCC 13.3.0, `--network none`,
+  `--user 1000:1000`):** Release hardening `--require` 46/46 build
+  (`CPU target: generic (named)`) + 3/3 stage, `check_backend_symbols.sh`
+  43/43 (`aarch64` only), `gate_claims.sh` all checks, Release `ctest`
+  60 passed / 2 skipped (`ubsan_aborts`, `fuzz_libfuzzer`) / 0 failed of 62
+  (399.13 s; `authd_e2e` 232.93 s, `consumer_cxx` 0.34 s); ASan+LSan
+  46/46 instrumented, `ctest` 60 passed / 2 skipped / 0 failed of 62
+  (1193.92 s); UBSan 47/47 instrumented, `ctest` 61 passed / 1 skipped
+  (`fuzz_libfuzzer`) / 0 failed of 62 (411.01 s).
+- **Still pending post-push / Wave 2:** Wave 2 fresh-context 5-auditor
+  red-team audit, systemd `rehearse` jobs, `caddy_proxy.sh`, Linux Clang
+  jobs, and the full 16-shard `nightly.yml` run on GitHub Actions.

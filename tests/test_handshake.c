@@ -2988,7 +2988,9 @@ static void test_v25_h7_out_cap_rollback(void) {
 }
 
 /* V4-384 (B-03): create_server_hello rejects a full replay ledger before
- * running X25519 keygen, ML-KEM encaps, or ML-DSA-65 signing. */
+ * running X25519 keygen, ML-KEM encaps, or ML-DSA-65 signing. Pass out_cap=1u
+ * so skipping the early check hits the post-sign out_cap check and returns
+ * HANDSHAKE_ERR_INVALID_ARG instead of HANDSHAKE_ERR_RESOURCE_EXHAUSTED. */
 static void test_v384_ledger_full_before_sign(void) {
     static handshake_pending_store_t store;
     static pair_t p;
@@ -3004,10 +3006,10 @@ static void test_v384_ledger_full_before_sign(void) {
     CHECK(handshake_initiator_create_client_hello(&p.ini, p.ch, sizeof p.ch, &p.ch_len) == HANDSHAKE_OK &&
           handshake_responder_accept_client_hello(&p.res, p.ch, p.ch_len) == HANDSHAKE_OK,
           "v384 ledger-full: accept ClientHello");
-    CHECK(handshake_responder_create_server_hello(&p.res, p.sh, sizeof p.sh, &n) == HANDSHAKE_ERR_RESOURCE_EXHAUSTED &&
+    CHECK(handshake_responder_create_server_hello(&p.res, p.sh, 1u, &n) == HANDSHAKE_ERR_RESOURCE_EXHAUSTED &&
           p.res.eph.private_key == NULL && p.res.ss_kem == NULL &&
           handshake_get_state(&p.res) == HANDSHAKE_STATE_FAILED,
-          "v384 ledger-full: full ledger fails closed before ephemeral keygen, KEM encaps, or signing");
+          "v384 ledger-full: full ledger returns RESOURCE_EXHAUSTED ahead of post-sign out_cap check");
     pair_wipe(&p);
     handshake_pending_store_wipe(&store);
 }
