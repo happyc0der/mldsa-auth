@@ -52,10 +52,10 @@ jobs:
       - name: Every committed campaign runs in a matrix
         run: |
           wf=.github/workflows/nightly.yml
-          python3 tools/nightly_shard.py --verify --count 16
-          python3 tools/nightly_shard.py --summary --count 16
-          grep -qE '^ *shard: \[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\]$' "$wf" || \
-            { echo "::error::nightly.yml shard list does not match --count 16"; exit 1; }
+          python3 tools/nightly_shard.py --verify --count 28
+          python3 tools/nightly_shard.py --summary --count 28
+          grep -qE '^ *shard: \[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27\]$' "$wf" || \
+            { echo "::error::nightly.yml shard list does not match --count 28"; exit 1; }
           grep -qE '^ *campaign: \[v35\]$' "$wf" || \
             { echo "::error::v35 is missing from mutations-macos"; exit 1; }
           echo "every committed campaign is wired into a shard or mutations-macos"
@@ -64,14 +64,15 @@ jobs:
     name: mutations · shard ${{ matrix.shard }} (Linux ASan)
     runs-on: ubuntu-26.04
     needs: mutation-anchors
-    timeout-minutes: 300
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        # 184 Linux campaigns balanced into 16 parallel shards (weighted by
-        # authd_e2e cost in tools/nightly_shard.py). v35 stays in
-        # mutations-macos below because its anchors are macOS-only.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        # 184 Linux campaigns balanced into 28 parallel shards (measured
+        # per-mutant weights in tools/nightly_shard.py; 1 preflight + 1 final
+        # clean suite per shard via --shard). v35 stays in mutations-macos below
+        # because its anchors are macOS-only.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/deps   # V4-85: pinned deps from the Actions cache
@@ -107,36 +108,23 @@ jobs:
 
       - name: Run shard campaigns
         env:
-          # V4-92: one clean suite at the end of each campaign; each restore is
-          # still proven by its fingerprint.
+          # V4-92 / V4-392: one clean suite at the end of each shard; each
+          # restore is still proven by its fingerprint.
           MLDSA_CLEAN_SUITE: once
         run: |
           set -o pipefail
-          camps="$(python3 tools/nightly_shard.py --count 16 --shard "${{ matrix.shard }}")"
+          camps="$(python3 tools/nightly_shard.py --count 28 --shard "${{ matrix.shard }}")"
           echo "shard ${{ matrix.shard }} campaigns: $camps"
           mkdir -p "$RUNNER_TEMP/shard-logs"
-          failed=""
-          for camp in $camps; do
-            echo "::group::campaign $camp"
-            rc=0
-            tools/run_mutations_v2.sh "$PWD" "$RUNNER_TEMP/mut-$camp" \
-              "tools/mutations/mutate_${camp}.py" \
-              "tools/mutations/spec_${camp}.txt" build-asan 2>&1 | tee "$RUNNER_TEMP/shard-logs/${camp}.log" || rc=$?
-            echo "::endgroup::"
-            if [ "$rc" -ne 0 ]; then
-              echo "::error::campaign $camp failed (exit $rc)"
-              failed="$failed $camp"
-              if [ -n "$(git status --porcelain)" ]; then
-                echo "::error::working tree is dirty after $camp failed; stopping shard to avoid cascading snapshots"
-                break
-              fi
-            fi
-          done
+          rc=0
+          # shellcheck disable=SC2086
+          tools/run_mutations_v2.sh --shard "$PWD" "$RUNNER_TEMP/mut-shard-${{ matrix.shard }}" \
+            build-asan $camps 2>&1 | tee "$RUNNER_TEMP/shard-logs/shard-${{ matrix.shard }}.log" || rc=$?
           echo "--- ccache during shard ${{ matrix.shard }}:"
           ccache --show-stats
-          if [ -n "$failed" ]; then
-            echo "::error::shard ${{ matrix.shard }} failed campaigns:$failed"
-            exit 1
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::shard ${{ matrix.shard }} failed (exit $rc)"
+            exit "$rc"
           fi
 
       - name: Upload the shard logs
@@ -146,7 +134,7 @@ jobs:
           name: mutations-shard-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/shard-logs
-            ${{ runner.temp }}/mut-*/mutation_v2-logs
+            ${{ runner.temp }}/mut-shard-${{ matrix.shard }}/mutation_v2-logs
           retention-days: 30
 
   # V3-4 kept macOS out of the nightly (the Linux ASan tree is stricter, and

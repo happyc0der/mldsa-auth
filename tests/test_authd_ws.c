@@ -934,7 +934,10 @@ static void test_login_over_ws(void)
  * other way up; 2 a random k an address; 3 as 0, after a second in which
  * nothing is spent and the global bucket fills. Returns how many addresses
  * were refused for the table; with `first_only` it returns at the first, since
- * every refusal at a full table scans all of it and a control needs only one. */
+ * every refusal at a full table scans all of it and a control needs only one.
+ * If more than `gl + 2` admissions succeed in a single millisecond (impossible
+ * with a working global bucket whose burst is `gl`), returns `UINT64_MAX`
+ * immediately so broken-limiter mutants do not spin (V4-392). */
 static uint64_t limiter_flood(uint32_t pm, uint32_t bu, uint32_t gl, uint32_t sl, int shape,
                               ratelimit_entry_t *table, size_t n, uint32_t *x, int first_only)
 {
@@ -953,6 +956,7 @@ static uint64_t limiter_flood(uint32_t pm, uint32_t bu, uint32_t gl, uint32_t sl
     for (uint32_t ph = 0; ph < bu; ph++) {
         const uint32_t k = (shape == 1) ? ph + 1u : bu - ph;
         for (const uint64_t end = t + hold; t < end; t++) {
+            uint32_t ms_admits = 0u;
             for (;;) {
                 if (taken == 0u) {
                     *x ^= *x << 13; *x ^= *x >> 17; *x ^= *x << 5;
@@ -963,16 +967,19 @@ static uint64_t limiter_flood(uint32_t pm, uint32_t bu, uint32_t gl, uint32_t sl
                 if (first_only && f.denied_table != 0u) { return f.denied_table; }
                 if (v != RATELIMIT_ALLOW) { if (v != RATELIMIT_DENY_GLOBAL) { next++; taken = 0u; } break; }
                 ratelimit_release(&f, &c);
+                if (++ms_admits > gl + 2u) { return UINT64_MAX; }
                 if (++taken >= kcur) { taken = 0u; next++; }
             }
         }
     }
     for (int i = 0; i < 3; i++, t++) {                     /* and what the global bucket still holds */
+        uint32_t ms_admits = 0u;
         for (;;) {
             next++;
             c.addr[0] = 12u; c.addr[1] = (uint8_t)(next >> 16); c.addr[2] = (uint8_t)(next >> 8); c.addr[3] = (uint8_t)next;
             if (ratelimit_admit(&f, &c, t) != RATELIMIT_ALLOW) { break; }
             ratelimit_release(&f, &c);
+            if (++ms_admits > gl + 2u) { return UINT64_MAX; }
         }
     }
     return f.denied_table;
@@ -1314,14 +1321,19 @@ static void test_ratelimit(void)
           const size_t n = ratelimit_entries_for(pm, bu, gl, sl);
           for (int shape = 0; shape < 4; shape++) {
               runs++;
-              if (limiter_flood(pm, bu, gl, sl, shape, st, n, &x, 0) != 0u) {
+              const uint64_t f_ret = limiter_flood(pm, bu, gl, sl, shape, st, n, &x, 1);
+              if (f_ret == UINT64_MAX) {
+                  full++;
+                  printf("  global bucket overrun: per_min=%u burst=%u global=%u slots=%u shape=%d table=%zu\n", pm, bu, gl, sl, shape, n);
+              } else if (f_ret != 0u) {
                   full++;
                   printf("  table full: per_min=%u burst=%u global=%u slots=%u shape=%d table=%zu\n", pm, bu, gl, sl, shape, n);
               }
           }
           if (n > (size_t)RATELIMIT_ENTRIES) {                 /* the formula, not the floor, sized it */
               controls++;
-              if (limiter_flood(pm, bu, gl, sl, 0, st, n / 2u, &x, 1) != 0u) { controls_full++; }
+              const uint64_t c_ret = limiter_flood(pm, bu, gl, sl, 0, st, n / 2u, &x, 1);
+              if (c_ret != 0u && c_ret != UINT64_MAX) { controls_full++; }
           }
       } } } }
       CHECK(runs == 744u && full == 0u,

@@ -106,5 +106,57 @@ done
 if [ "$n" -ge 80 ] && [ -z "$short" ]; then ok "all $n committed specs end in a newline"
 else bad "committed specs: $n found; not ending in a newline:$short"; fi
 
+# V4-392: --shard mode validates every campaign before touching the snapshot,
+# refuses a mutated tree before touching the snapshot, and reaches the build
+# with a clean multi-campaign tree.
+mkdir -p "$T/tools/mutations"
+printf 'import sys\n' > "$T/tools/mutations/mutate_c1.py"
+printf 'import sys\n' > "$T/tools/mutations/mutate_c2.py"
+printf 'import sys\n' > "$T/tools/mutations/mutate_bad.py"
+printf 'X1|^t$|some check\n' > "$T/tools/mutations/spec_c1.txt"
+printf 'Y1|^t$|other check\n' > "$T/tools/mutations/spec_c2.txt"
+printf 'Y1|^t$|other check' > "$T/tools/mutations/spec_bad.txt"
+run_shard() { /bin/bash "$RUNNER" --shard "$T" "$S" build "$@" > "$TMP/out" 2>&1; }
+
+printf 'int a;\n' > "$T/src/a.c"; plant
+run_shard c1 bad; rc=$?
+if [ "$rc" -eq 3 ] && grep -q 'does not end in a newline' "$TMP/out" && kept; then
+    ok "--shard: one invalid spec refuses the whole batch without touching the snapshot (F258, F259)"
+else
+    bad "--shard invalid spec: exit $rc, output: $(cat "$TMP/out")"
+fi
+
+printf 'int a; /* MUTATION X1 */\n' > "$T/src/a.c"; plant
+run_shard c1 c2; rc=$?
+if [ "$rc" -eq 3 ] && grep -q '^FATAL: refusing to snapshot -- MUTATION marker already present in: src/a.c' "$TMP/out" && kept; then
+    ok "--shard: a mutated tree is refused without touching the snapshot (F258)"
+else
+    bad "--shard mutated tree: exit $rc, output: $(cat "$TMP/out")"
+fi
+
+printf 'int a;\n' > "$T/src/a.c"; plant
+run_shard c1 c2; rc=$?
+if [ "$rc" -eq 3 ] && grep -q '^FATAL: clean tree does not build$' "$TMP/out" && [ "$(cat "$OLD" 2>/dev/null)" = "int a;" ]; then
+    ok "--shard: clean 2-campaign batch passes all refusals and reaches the build (canary)"
+else
+    bad "--shard canary: exit $rc, output: $(cat "$TMP/out")"
+fi
+
+printf 'int a;\n' > "$T/src/a.c"; plant
+(cd "$TMP" && /bin/bash "$RUNNER" --shard repo "$S" build c1 c2) > "$TMP/out" 2>&1; rc=$?
+if [ "$rc" -eq 3 ] && grep -q '^FATAL: clean tree does not build$' "$TMP/out"; then
+    ok "--shard: relative <repo> path resolves cleanly (V4-392)"
+else
+    bad "--shard relative repo: exit $rc, output: $(cat "$TMP/out")"
+fi
+
+printf 'int a;\n' > "$T/src/a.c"; plant
+run_shard c1 nosuch; rc=$?
+if [ "$rc" -eq 3 ] && grep -q 'mutate script missing' "$TMP/out" && kept; then
+    ok "--shard: missing mutate script refuses without touching the snapshot (F258)"
+else
+    bad "--shard missing mutate script: exit $rc, output: $(cat "$TMP/out")"
+fi
+
 [ "$fail" -eq 0 ] && echo "PASS: mutation_runner_gate" || echo "FAIL: mutation_runner_gate"
 exit "$fail"

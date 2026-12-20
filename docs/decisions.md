@@ -25352,3 +25352,30 @@ across all 5 Wave 2 lanes, and documentation/spec honesty fixes:
   `RestartPreventExitStatus=2 3` in `deploy/mldsa-authd.service` `[Service]`,
   and updated `deploy/RUNBOOK.md` step 9, `docs/mldsa-authd-spec.md` erratum
   201, and `docs/v4/audit.md` `F273`.
+
+## V4-392: shard-batch preflight, parallel `objcopy` `.text` `fp()`, 28 shards, and `limiter_flood()` guard
+
+Profiling prior unsharded Nightly run `50469096989` (200 jobs, `2h 24m`,
+`3,733` runner-min across 40 concurrent runners) and cancelled 16-shard run
+`50576020275` exposed three compounding bottlenecks:
+
+1. **Duplicate preflight/final overhead:** looping `run_mutations_v2.sh` per
+   campaign inside a shard ran 184 preflights (2× forced rebuild + full clean
+   suite) and 184 final suites instead of 1 per shard (~9.5 min × 156 =
+   ~1,482 runner-min wasted). Added `--shard` mode to
+   `tools/run_mutations_v2.sh` (validating every spec before touching the
+   snapshot, sharing one preflight and one final clean suite per shard, and
+   keeping single-campaign CLI/log paths unchanged).
+2. **Serial `objdump -d` fingerprinting:** disassembling 44 ASan ELF binaries
+   serially took ~35.5 s per `fp()` call (~70 s per mutant). Switched Linux
+   `fp()` to `objcopy --only-section=.text -O binary` (with `llvm-objcopy` /
+   `objdump` fallback), batch-hashed `.o` files, and parallelized `.text`
+   extraction/hashing across `JOBS` workers with strict count/hex checks
+   (F375).
+3. **`limiter_flood()` broken-mutant hangs and coarse sharding:** `v50b` `J6`
+   (41 m) and `v136` `RF1` (35.5 m) spun when a broken global bucket allowed
+   unlimited admissions in a single millisecond; added `if (++ms_admits > gl + 2u) return UINT64_MAX;`
+   (unreachable on valid limiters) and passed `first_only = 1` in the grid
+   check (caller only tests `!= 0u`). Re-weighted `tools/nightly_shard.py`
+   using measured post-`objcopy` per-mutant costs and scaled `nightly.yml`
+   from 16 to 28 shards (44 total jobs, saturating all 40 concurrent runners).

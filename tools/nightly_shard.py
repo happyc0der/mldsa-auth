@@ -2,20 +2,46 @@
 """Assign Linux mutation campaigns deterministically across parallel nightly shards.
 
 Excludes macOS-only campaigns (v35, which runs in the mutations-macos job).
-Balances shards by weighted cost (authd_e2e mutations cost 5x unit tests) using
+Balances shards by measured post-objcopy per-mutant cost using
 deterministic longest-processing-time (LPT) greedy assignment.
 
 Usage:
-  nightly_shard.py --count 16 --shard N
-  nightly_shard.py --verify --count 16
-  nightly_shard.py --summary --count 16
+  nightly_shard.py --count 28 --shard N
+  nightly_shard.py --verify --count 28
+  nightly_shard.py --summary --count 28
 """
 import argparse
 import pathlib
 import sys
 
 MACOS_ONLY = {"v35"}
-E2E_WEIGHT = 5
+
+
+def mutant_weight(ctest: str) -> int:
+    if "authd_e2e" in ctest:
+        return 24
+    if "test_authd_cli" in ctest:
+        return 10
+    if "test_authd_[sl]" in ctest:
+        return 6
+    if "test_(authd_keyfile)?(client_core)?" in ctest:
+        return 6
+    if any(k in ctest for k in ("test_authd_keyfile", "test_authd_localapi", "test_authd_evloop")):
+        return 4
+    if "test_client_core(_kat)?" in ctest:
+        return 3
+    if any(
+        k in ctest
+        for k in (
+            "test_authd_conn",
+            "test_authd_store",
+            "test_authd_ws",
+            "test_client_core",
+            "test_handshake",
+        )
+    ):
+        return 2
+    return 1
 
 
 def load_campaigns(repo: pathlib.Path):
@@ -34,7 +60,7 @@ def load_campaigns(repo: pathlib.Path):
             count += 1
             parts = s.split("|", 2)
             ctest = parts[1] if len(parts) >= 2 else ""
-            weight += E2E_WEIGHT if "authd_e2e" in ctest else 1
+            weight += mutant_weight(ctest)
         campaigns.append((camp, count, weight))
     return campaigns
 
