@@ -25379,3 +25379,34 @@ Profiling prior unsharded Nightly run `50469096989` (200 jobs, `2h 24m`,
    check (caller only tests `!= 0u`). Re-weighted `tools/nightly_shard.py`
    using measured post-`objcopy` per-mutant costs and scaled `nightly.yml`
    from 16 to 28 shards (44 total jobs, saturating all 40 concurrent runners).
+
+## V4-393: fix 4 mutation interactions surfaced by first 28-shard Nightly (`50584710584`)
+
+The first 28-shard Nightly run (`50584710584`, `0807c4b`) completed in
+`53m 07s` wall-clock (`40/44` passed; 28 Linux shards: min `23.2m`, avg
+`37.2m`, max `52.6m`, total `1,042.0` runner-min — down from `2h 24m 12s` and
+`3,733` runner-min in unsharded run `50469096989`), and caught 4 real mutation
+interactions across the 184 Linux campaigns:
+
+1. **`v96` `AF7` (`shard 19`, `apps/authd/evloop.c`):** `V4-385` cleared
+   expired `accept_retry_ms[i]` unconditionally before evaluating
+   `all[npfd].events`, so `AF7` (`<` -> `<=`) cleared the retry timer on the
+   first `PUMP_UNTIL` tick and re-armed on the second. Now clears only when
+   `all[npfd].events == POLLIN` (or `local_full && now_ms >= accept_retry_ms[i]`),
+   keeping runtime behavior identical while keeping `AF7` live and `v215` `EV3`
+   untouched.
+2. **`v208` `SI7` (`shard 0`, `tools/mutations/mutate_v208.py`):** restored
+   `SI7` to skip `client_restage_opened()` (`const int held = 1;`) on `.pub`
+   update failure (matching `SI4`/`SI5`), since skipping only `if (held != 1)`
+   let the restage succeed and tripped `V4-384`'s earlier `swdev` `.leaked`
+   checks first.
+3. **`v209` `SJ7` (`shard 3`, `tools/mutations/spec_v209.txt`):** because
+   `V4-384` routed live-key copy removal through `rotate_drop_unsent()`, the
+   earlier read-only live-key copy step (`F796`) now catches `SJ7` first;
+   updated `spec_v209.txt` (and noted it in `mutate_v209.py`, matching `v208`
+   `SI9`).
+4. **`v211` `SL2`/`SL3` (`shard 14`, `tests/authd_e2e.sh`):** moved the
+   self-contained `F868` (`lk`) leg immediately before the `swdev` leg (keeping
+   the final passphrase and sanitizer scans at the end) so `SL2` and `SL3` are
+   caught by `F868` directly before `V4-384`'s `.ek.next.leaked` assertions,
+   with no changes to `spec_v211.txt` or `spec_v214.txt`.

@@ -16,6 +16,8 @@ Usage: mutate_v209.py <repo> <ID>
     SJ6   a stale .restage file with every aside name taken stops the
           restage (V4-374).
     SJ7   an unsent rotate that could not remove its key says it did.
+          Since V4-384 routed live-key copy removal through rotate_drop_unsent(),
+          the F796 step catches this first.
     SJ8   a rotate that opened no session unlinks .ek.next by name
           (V4-373). v208's SI9, which did this for all three exits, is
           now caught first by the unsent-ROTATE steps.

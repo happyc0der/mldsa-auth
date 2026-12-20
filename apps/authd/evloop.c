@@ -739,10 +739,11 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
                  * (F282): it stays readable, and polling it would spin. */
                 const int local_full = ev->listen_kind[i] == SLOT_KIND_LOCAL &&
                                        take_slot_for(ev, i) == NULL;   /* F421: per listener */
-                if (ev->accept_retry_ms[i] != 0u && now_ms >= ev->accept_retry_ms[i]) {
+                all[npfd].events = (now_ms < ev->accept_retry_ms[i] || local_full) ? 0 : POLLIN;
+                if ((all[npfd].events == POLLIN || (local_full && now_ms >= ev->accept_retry_ms[i])) &&
+                    ev->accept_retry_ms[i] != 0u) {
                     ev->accept_retry_ms[i] = 0u;
                 }
-                all[npfd].events = (now_ms < ev->accept_retry_ms[i] || local_full) ? 0 : POLLIN;
                 all[npfd].revents = 0;
                 npfd++;
                 listener_count++;
