@@ -1,6 +1,6 @@
 # Enforces the liboqs commit pin (V2-2).
 #
-# liboqs is fetched by TAG (GIT_TAG 0.16.0, shallow) because CMake forbids a
+# liboqs is fetched by TAG (GIT_TAG 0.17.0, shallow) because CMake forbids a
 # shallow clone of a bare commit hash ("If GIT_SHALLOW is enabled then
 # GIT_TAG works only with branch names and tags. A commit hash is not
 # allowed." -- ExternalProject.cmake). A tag is mutable, so the tag is only

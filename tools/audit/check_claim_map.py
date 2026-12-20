@@ -124,7 +124,6 @@ def open_findings():
         "F5": "only the unmeasured wasm build keeps F5 open",
         "F15": "stays open, recorded",
         "F17": "so F17 stays open",
-        "F91": "open (the bump)",
     }
     legacy_bad = []
     for line in audit.splitlines():

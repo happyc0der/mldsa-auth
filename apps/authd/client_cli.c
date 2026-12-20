@@ -813,18 +813,23 @@ static int cmd_client_keygen(int argc, char **argv, const char *prog)
             return EX_FAIL;
         }
     }
+    uint8_t pk[MLDSA_PUBLIC_KEY_BYTES];
     rc = client_seal_new_identity(prog, "keygen", ek, pub, (const uint8_t *)handle, strlen(handle),
-                                  (const char *)pass, pass_len, NULL);
+                                  (const char *)pass, pass_len, pk);
     authd_secret_free(pass, pass_len);
     if (rc != EX_OK) {
         return rc;
     }
+    uint8_t fp[crypto_hash_sha256_BYTES];
+    char fp_hex[crypto_hash_sha256_BYTES * 2u + 1u];
+    crypto_hash_sha256(fp, pk, sizeof pk);
+    (void)sodium_bin2hex(fp_hex, sizeof fp_hex, fp, sizeof fp);
     printf("%s\n", handle);
-    fprintf(stderr, "%s keygen: wrote %s (MLDSAEK1, mode 0600) and %s\n", prog, ek, pub);
+    fprintf(stderr, "%s keygen: wrote %s (MLDSAEK1, mode 0600) and %s (fp=%s)\n", prog, ek, pub, fp_hex);
     fprintf(stderr, "%s keygen: give %s to an administrator, who runs:\n"
                     "  authd_admin enroll-operator --socket ADMIN.SOCK --user YOU "
-                    "--handle %s --pub %s\n"
-                    "The secret key never leaves this machine.\n", prog, pub_name, handle, pub_name);
+                    "--handle %s --pub %s --expect-fp %s\n"
+                    "The secret key never leaves this machine.\n", prog, pub_name, handle, pub_name, fp_hex);
     return EX_OK;
 }
 
@@ -2178,7 +2183,9 @@ static void client_usage(const char *prog)
             "when the daemon's proxy_protocol is v2 -- normally a TLS proxy supplies that\n"
             "preamble, and without it the daemon fails the connection closed (spec 7.2).\n"
             "--ws speaks WebSocket over --port as well, which is the shape a browser takes\n"
-            "through a TLS proxy.\n"
+            "through a TLS proxy. --state binds the login code to an external session value\n"
+            "and is for operators and testing only (never pass a --state supplied by an\n"
+            "untrusted page; a pasted code can be phished).\n"
             "A passphrase comes from a FILE (mode 0600, owned by you) or is typed at the\n"
             "terminal with --passphrase-prompt; never argv or the environment, which other\n"
             "processes on this machine can read. keygen holds a new passphrase to the policy\n"

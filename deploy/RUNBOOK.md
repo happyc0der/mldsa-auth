@@ -401,10 +401,12 @@ sudo authd_admin enroll-operator \
      --user you --handle <handle> --pub <handle>.pub --label "laptop"
 ```
 
-The command prints the fingerprint of the key it is about to enrol. A `.pub`
-file that travelled is not signed by anything, so compare that value with the
-one from your own copy on the laptop (`tail -c 1952 <handle>.pub | sha256sum`,
-or `shasum -a 256` on macOS),
+The command prints the fingerprint of the key it is about to enrol. `authd_client
+keygen` prints the same 64-digit fingerprint on stderr (`fp=...` and
+`--expect-fp ...`) when the key is made; a `.pub` file that travelled is not
+signed by anything, so compare that value with the one printed at `keygen`
+(or recompute it with `tail -c 1952 <handle>.pub | sha256sum`, or
+`shasum -a 256` on macOS),
 or pass yours as `--expect-fp` and a different key is not sent (since V4-380;
 step 21 has the whole procedure).
 
@@ -423,7 +425,10 @@ authd_client login --handle <handle> --key ~/.mldsa/<handle>.ek \
     --server-pub ./server.pub --port 8443
 ```
 
-A 43-character base64url login code means the whole path works.
+A 43-character base64url login code means the whole path works. Note: `--state`
+on `authd_client login` and `rotate` binds the code to an external session
+value and is for operators and testing only — never pass a `--state` supplied
+by an untrusted page (F511).
 
 ## 12. Backups, and proving they are intact
 
@@ -1184,10 +1189,11 @@ have enrolled another device before revocation or redeemed a pre-existing
 ticket within 10 minutes (F173).
 
 Wrong recovery codes count toward a one-hour lock on recovery for that user,
-so tell them not to try the old ones. **Issuing a new code with
-`recovery-issue` does NOT clear an active lockout** (F436, open): if the user
-is already locked out after 5 wrong codes, the newly issued code answers
-`locked` on both sockets until the hour ends.
+so tell them not to try the old ones. **Issuing a new code via
+`authd_admin recovery-issue` (on `admin.sock`) clears an active lockout**
+atomically in the same transaction (F436, V4-394). Issuing codes over
+`site.sock` still leaves any active lockout in place (F814), so a site cannot
+bypass lockout by re-issuing codes.
 
 **Whose commands these are.** The administrative socket is created mode 0600
 and owned by the daemon's user, so the only accounts that can connect to it

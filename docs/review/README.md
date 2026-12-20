@@ -51,7 +51,7 @@ system, which decides who may enroll.
 2. [The threat model](../v4/threat-model.md) and [the audit
    register](../v4/audit.md). 925 findings (F0–F925), with severity, evidence and
    disposition; no F16 was ever assigned. The open ones are listed below.
-3. The two specifications. The deployment spec's §20 lists 202 errata, each
+3. The two specifications. The deployment spec's §20 lists 204 errata, each
    citing the finding that forced it.
 4. [REPRODUCE.md](REPRODUCE.md): how to re-run every result, and where CI
    and the nightly run them on Linux.
@@ -62,7 +62,7 @@ system, which decides who may enroll.
 
 - **Tests** are named checks, not exit codes. The suite is 70 tests with the
   browser client, run under ASan and UBSan on Linux and macOS in CI.
-- **Mutations**: 1028 committed defects in 185 campaigns, each of which must be
+- **Mutations**: 1033 committed defects in 186 campaigns, each of which must be
   caught *by a named check*. The nightly runs all of them. Since V4-14a a
   mutation the compiler refuses no longer counts as caught unless the
   compiler is the check; that change found two properties no test had been
@@ -82,11 +82,10 @@ before it was frozen (V4-14c): **F92** (an omitted uid allowlist turned off
 Req 11's check), **F93** (recovery with `revoke=all` spanned several
 transactions, against Req 14) and **F94** (the UBSan build did not stop on
 undefined behaviour). Each fix has a test shown able to fail, and the audit
-register says how. Still open:
-
-| Finding | Severity | In one line |
-|---|---|---|
-| F91 | Info | Two advisories affect liboqs 0.16.0 in LMS/HSS, which this build does not compile (the second, GHSA-xv6c-h66p-6mfq, found in V4-38). **Mitigated in V4-14d**: both fixes are in 0.17.0, released 2026-12-09 and not adopted here (the pin is still 0.16.0; the bump is the owner's decision, V4-383), and a CTest fails if the linked archive ever holds LMS, HSS or XMSS code |
+register says how. **F91** closed in V4-394 (`liboqs` bumped from 0.16.0 to
+0.17.0, commit `53cad902c0e2b9104de2497c0cf2c86d1f6a2b83`, and `liboqs_minimal`
+extended to forbid SLH-DSA/SPHINCS+ symbols as well as LMS/HSS/LM-OTS/XMSS).
+Still open:
 
 Three rows older than the packet also stay open, by their own account (this
 page said only F91 until V4-38, F120):
@@ -97,7 +96,7 @@ page said only F91 until V4-38, F120):
 | F15 | Info | v1's x86_64 performance target was never measured on x86_64, and v1's code is gone, so it cannot be |
 | F17 | Med | Req 4.9 (no secret-dependent control flow) is partly pinned: since V4-15b a gate fails if a constant-time comparison site stops using one, but nothing measures timing. Req 4.8, its other half, closed in V4-11. Since V4-65 one path is measured, §7.3's decoy flow (`bench_decoy`), and it found F135 |
 
-Twenty-eight more are open in the register, each with its reasons there. This list
+Twenty-three more are open in the register, each with its reasons there. This list
 was missing all of them until V4-266, and since V4-268
 `tools/audit/check_claim_map.py` fails if a row the register marks OPEN has
 no row here:
@@ -107,7 +106,6 @@ no row here:
 | F309 | Med | Open in part: V4-385 caps concurrent loopback TCP slots at `max(1, min(16, slot_cap / 4))` when a WS listener is registered, reserving remaining slots for proxied browser logins. Loopback TCP handshakes still bypass the per-address rate bucket and spend ML-DSA signatures (set `listen_port = 0` to disable where operators use the browser) |
 | F892 | Med | The identity key signs a bare 32-byte digest under an empty ML-DSA context, and `mldsa_sign` is exported: a program of the owner's that also signs a peer's challenges with that key signs handshakes for whoever asks. Nothing in the daemon does. Since V4-379 [docs/library.md](../library.md) states the rule (the identity key signs handshakes and nothing else). Since V4-380 `mldsa_sign_ctx` and `mldsa_verify_ctx` are the functions for a program's own signatures, and neither kind of signature is accepted as the other. The owner's: whether the handshake's own signature takes a context, which changes the wire |
 | F893 | Info | What the library does not do for a linking program (plain exported names, CMake targets, no version macro, silent `RLIMIT_MEMLOCK` failure, etc.) is recorded in [docs/library.md](../library.md); symbol prefix, version number, and liboqs external-project packaging remain owner choices |
-| F897 | Low | `enroll-device` and `enroll-operator` print the key fingerprint and enforce `--expect-fp` since V4-380; still open (small): `authd_client keygen` does not print the fingerprint itself, so the owner runs `sha256sum` |
 | F910 | Med | Open in part: V4-385/V4-389 added a secondary IPv6 `/48` aggregate bucket (`RATELIMIT_P48_ENTRIES=2048`, 4× `per_min`/`burst`/`max_conns`), an in-place two-pass swap-rehash (<= live SipHash calls), a `/48` table ceiling warning, and a `--check-config` warning counting `rate_global_per_sec`'s 1 s burst. Distributed IPv4/multi-`/48` floods remain the proxy's to meet, and evicting silent pre-ClientHello connections remains an owner design choice |
 | F911 | Med | Open in part: V4-385/V4-389 added `ratelimit_refund_for()` capping refunds at `32` per handle per `10000` ms in a 4-way set-associative 1024-slot table (evicting lowest-count way when a set fills) while preserving CGNAT refunds for other handles. Multi-handle abuse, ledger sizing above `max_slots`, and a configurable post-verify per-handle login rate remain owner choices |
 | F151 | Low | Lookups that overrun F135's time floor (10 µs since V4-85) are 2.5–5× more frequent for enrolled handles in a 20,000-device store; overruns are not hidden |
@@ -116,9 +114,7 @@ no row here:
 | F398 | Low | A signup whose reply is lost cannot be retried: two sentences of spec 8 disagree; recommended: `idempotent=1` when user, handle and key all match, once the owner says what a site may conclude from it (a handle and a key are not secrets) |
 | F156 | Low | A known user's recovery refusal is still tens of microseconds slower than an unknown user's: it lists the codes and writes the failure count, which an unknown user's does not |
 | F148 | Info | `handshake_*_init` on a context still in use returns OK and orphans its secrets; the header requires fresh or wiped storage and every in-tree caller complies |
-| F419 | Low | `REVOKE-TOKENS` and `LIST-DEVICES` on the site socket have no operator check; recommended: `not-permitted` there, as for `REVOKE-DEVICE` |
 | F435 | Low | A failed allocation in liboqs's SHA-3 exits the daemon; the runbook names its line since V4-306; nothing in this code can catch it |
-| F436 | Low | A recovery lockout can be cleared only by editing the store; recommended: an administrative `RECOVERY-ISSUE` clears it; the site's `ENROLL via=site` already re-enrols a locked user |
 | F549 | Low | A site request given up on during a long backup is still carried out when the copy ends (a recovery code can be spent with nobody to read the answer), and so is an `authd_admin` command that timed out (F569); the runbook says so; recommended: the daemon refuses a state-changing line whose peer has hung up, or the backup is copied across turns |
 | F585 | Low | A key file is reported written without knowing the directory entry is durable (a failed directory sync is ignored; on macOS `fsync` does not flush the drive); recommended: fail and remove on a failed directory sync where one is supported, and say in spec 12 what is promised |
 | F636 | Info | A backup is answered `OK` without the directory that holds its name being synced, so a power loss soon after can lose it. The same question as F585, and the same recommendation: sync, and report a failure as a failure |
@@ -128,10 +124,8 @@ no row here:
 | F872 | Low | `list-users`, `list-devices` and `audit-tail` stop at 24 entries and cannot page, so an operator cannot list a 25th user or a user's 25th device row; recommended: an `after=` cursor, and `list-devices` leaving out revoked rows unless asked. The runbook states the bound since V4-377 |
 | F900 | Low | `authd_admin rewrap`, which is also how a device key's passphrase is changed, applies neither the passphrase policy nor `keygen`'s refusal of a carriage return (since V4-380 it warns of the latter); recommended: a device-side command that changes a passphrase under `keygen`'s rules |
 | F901 | Low | The passphrase policy knows no word and no keyboard row outside ASCII (a run in any alphabet is caught since V4-380): a Russian keyboard's top row is rated 79 bits. The owner's: credit a character outside ASCII as a lower-case letter, or say on the page what is recognised |
-| F904 | Info | Passphrases are not Unicode-normalised: the same words typed where characters are composed differently do not open the key; recommended: NFC for new passphrases in the page, and a sentence in spec 14 |
 | F908 | Info | Why a device was revoked or a user disabled, and through which socket, is outside the audit chain, and no command prints the reason; recommended: the socket and a one-word reason in the audit detail |
 | F453 | Low | A recovery code can be phished: a username and one code, given to a look-alike page, recover the account; recommended: tell the account's other sessions |
-| F511 | Low | The CLI's pasted login code can be phished: `--state` binds the code to whatever state a look-alike page supplies; recommended (review 66): document `--state` as operators and testing only; naming the server identity would print `authd`, not a site |
 
 The other four were closed in V4-14d. **F95** and **F96** were wording:
 Req 3 now states its one exception (secret hashes are found by SQLite
@@ -263,8 +257,8 @@ V4-24a closed **F111** and took two more of the map's gaps:
 Campaign v68 shows each new check catching a defect V4-23's suite let
 through. **F114**, found on the way, records that six tests' scratch
 directories, named for their PID, can fail a later run in a tree reused
-across crashing runs; it is open. F91 is the only other finding open since
-the packet was built (three older rows also stay open; see the table above).
+across crashing runs; it is open at V4-24a. F91 was the only other finding open
+then (closed in V4-394; three older rows remain open in the table above).
 
 V4-24b took two gates:
 - **P8:** F94's fix had been pinned by nothing, and campaigns cannot mutate

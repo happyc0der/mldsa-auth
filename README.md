@@ -50,7 +50,7 @@ Mutual authentication and an encrypted session protocol in C11: **ML-DSA-65**
 - **Verified continuously.** Every push runs debug, ASan, and UBSan suites on
   Linux and macOS, GCC and Clang Release hardening builds, WebAssembly + headless Chromium
   end-to-end tests, 12 libFuzzer smoke targets, secret scanning, and two full
-  Ubuntu systemd runbook rehearsals; nightly runs 1028 must-kill mutations,
+  Ubuntu systemd runbook rehearsals; nightly runs 1033 must-kill mutations,
   600 s libFuzzer campaigns on all 12 targets, and ProVerif proofs with
   negative controls. See [How this is verified](#how-this-is-verified) and
   [What this protects against](#what-this-protects-against-and-what-it-does-not).
@@ -269,7 +269,7 @@ with `-DMLDSA_FUZZ=ON`, and `ubsan_aborts` unless it is a UBSan or fuzz tree; ev
 | `test_client_core` | The client core (V4-13a) — the code `authd_client` runs and the browser build will. Against the **in-process daemon over raw and WebSocket**: a login whose code the site socket `EXCHANGE`s for a token; a ServerHello not signed by the pinned key refused with not one byte of ClientAuth written (spec §4); a rotation the daemon acknowledges, after which only the new key logs in; the injected clock governing the session. Against a **fake server**, for what the daemon never sends: `BYE` or `ERROR` as the first record, a `ROTATE_ACK` naming another key, a same-length other handle or a prefix of the handle. And the secret key's lifetime (freed when ClientAuth is built and on refusal), frame header vs size, every envelope header byte flipped, and the browser's Argon2id parameters |
 | `test_client_core_kat` | A deterministic generator (test only) with liboqs routed to it through the core; one device lifetime; the SHA-256 of 11 artefacts must match `tests/golden/client_core_kat.txt` and two in-process runs must match each other. The golden is the contract the wasm build (V4-13b) must reproduce. Links the client libraries only — no daemon |
 | `client_links_no_sqlite`, `client_links_no_sqlite_control` | `authd_client` contains no `sqlite3_` and no `store_` symbol, read from the linked binary; the daemon is the canary that must contain both. `client_links_no_sqlite_control` runs the same check on the daemon and is expected to fail |
-| `liboqs_minimal` | The linked liboqs archive holds ML-DSA-65 and ML-KEM-768 and no stateful-signature code: no LMS, HSS, LM-OTS or XMSS symbol, read from the archive itself, so the advisories in those (F91) cannot reach this build (V4-14d) |
+| `liboqs_minimal` | The linked liboqs archive holds ML-DSA-65 and ML-KEM-768 and no stateful-signature or SLH-DSA code: no LMS, HSS, LM-OTS, XMSS, SLH-DSA or SPHINCS+ symbol, read from the archive itself, so the advisories in those (F91, GHSA-4v62-6gqr-8xw7) cannot reach this build (V4-14d, V4-394) |
 | `test_passphrase` | The passphrase policy (V4-13c): 12 code points not bytes, strict UTF-8, the pinned 9,913-entry common list with its core stripped of wrapping digits and symbols, and the estimator's discounts for repeats, runs, keyboard walks and a repeated unit, with the exact estimates asserted |
 | `test_authd_log` | The log privacy switches (V4-13d, spec §15), on the exact bytes written: `log_identities` full / hashed (`idh=` from the store's keyed pseudonym of the **whole** identifier, never a fallback to it) / off, and `log_client_ip` full / prefix (`/24`, `/48`, the caller's address untouched) / off; the config words; a refused setting changes nothing; and the journal scans' image of an `id=` field is the logger's for every byte value, so a logged secret holding a space or `=` is found (F217) |
 | `test_client_prompt` | `authd_client --passphrase-prompt` through a real pseudo-terminal: nothing typed is echoed (and echo IS off while it waits), the terminal comes back, Ctrl-C still ends the process with SIGINT after restoring it, a pipe is refused; a new passphrase held to the policy in the enrollment page's words and typed twice; the whole `keygen --passphrase-prompt` under `forkpty`, whose key opens with what was typed; keygen refusing a common passphrase from a FILE |
@@ -333,7 +333,7 @@ turn the badge red when broken — the four controls and what each one
 produced are in [docs/decisions.md](docs/decisions.md) under *V3-3*.
 
 The **Nightly** badge is [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml):
-at 03:17 UTC every day, and on demand, **all 1028** must-kill mutations in
+at 03:17 UTC every day, and on demand, **all 1033** must-kill mutations in
 [`tools/mutations/`](tools/mutations/) run as one campaign per step against a
 fresh Linux ASan tree — gated by a job that first checks every campaign's
 anchor still matches its source exactly once, because a rotted anchor aborts
@@ -688,7 +688,7 @@ system packages are used, so a clean checkout builds identical bits.
 
 | Dependency | Version | Pin mechanism |
 |---|---|---|
-| [liboqs](https://github.com/open-quantum-safe/liboqs) | **0.16.0** | Fetched at `GIT_TAG 0.16.0`, then **verified against commit `5a1a854b0dc9f2141bdc771c555ee60c37950183`** — at population and again at every configure (`cmake/VerifyLiboqsCommit.cmake`) |
+| [liboqs](https://github.com/open-quantum-safe/liboqs) | **0.17.0** | Fetched at `GIT_TAG 0.17.0`, then **verified against commit `53cad902c0e2b9104de2497c0cf2c86d1f6a2b83`** — at population and again at every configure (`cmake/VerifyLiboqsCommit.cmake`) |
 | [libsodium](https://github.com/jedisct1/libsodium) | **1.0.22** | Release tarball pinned byte-exact by `URL_HASH` SHA-256 `adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349`; resolved commit `77e1ce5d6dee871c49ef211222ba18ef0c486bda` |
 | [SQLite](https://sqlite.org/) (amalgamation) | **3.53.4** | The daemon's store (V4-7). Amalgamation pinned byte-exact by `URL_HASH` **SHA3-256** `628a44cfe82c66aed1ccbbe85a562d2e33ebe64b3288981ed76285612227934e` (2 946 650 B), the digest sqlite.org publishes; built in-tree with `SQLITE_THREADSAFE=0`, `SQLITE_OMIT_LOAD_EXTENSION`, `SQLITE_DQS=0` |
 
@@ -834,7 +834,7 @@ enforced by CI rather than by anyone remembering them:
 | Workflow | When | What it runs |
 |---|---|---|
 | [`ci.yml`](.github/workflows/ci.yml) | every push and PR | the whole test suite in debug/ASan/UBSan on Linux and macOS, a gcc build, fuzz smoke (60 s on each of twelve targets) and the repository secret scan, a real login through Caddy in Docker, and **the deployment runbook rehearsed top to bottom** on two fresh Ubuntu hosts with systemd (`rehearse`: every command block of `deploy/RUNBOOK.md` as written, a browser enrolling, logging in and recovering through Caddy to the daemon, a crash-and-restore drill) — ~6 min |
-| [`nightly.yml`](.github/workflows/nightly.yml) | 03:17 UTC, or on demand | all 185 committed campaigns against fresh ASan trees — 184 on Linux, and v35 on macOS because its mutations live in macOS-only code (16 balanced Linux shards) — behind a mutation-anchors gate, plus 600 s on each of twelve fuzz targets with crash artifacts kept |
+| [`nightly.yml`](.github/workflows/nightly.yml) | 03:17 UTC, or on demand | all 186 committed campaigns against fresh ASan trees — 185 on Linux, and v35 on macOS because its mutations live in macOS-only code (28 balanced Linux shards) — behind a mutation-anchors gate, plus 600 s on each of twelve fuzz targets with crash artifacts kept |
 | [`bench.yml`](.github/workflows/bench.yml) | on demand only | Release build, proof that an optimized backend is linked, and the benchmarks — numbers, so never in a gate |
 
 Every one of these gates has been shown to go **red** for the right reason by
@@ -858,7 +858,7 @@ inactivity still shows its last green run — check the date, not the colour.
 | `docs/` | The specification and the decision log; `library.md`, the guide to using the protocol library in a program of your own |
 | `cmake/` | Pinned dependency definitions |
 | `deploy/` | What a deployment needs and nothing else: the systemd unit, a commented example config, `fetch-deps.sh` for an offline dependency cache, and `RUNBOOK.md` — the numbered checklist from an empty VPS to a first login |
-| `tools/` | The verification gates themselves — `run_mutations_v2.sh` plus the 1028 committed mutations in `tools/mutations/`, and the checkers that must pass before a result is believed: `check_build_current.sh` (the binaries match the sources), `check_sanitizer_link.sh` (the instrumentation is really linked), `check_backend_symbols.sh` (one optimized backend is linked, no portable-C), and under `tools/audit/` the gates that check the documents against the code: `check_spec_constants.sh`, `check_spec_vocabularies.py`, `check_mutation_anchors.py` and `check_hardening.sh`. Not part of the build |
+| `tools/` | The verification gates themselves — `run_mutations_v2.sh` plus the 1033 committed mutations in `tools/mutations/`, and the checkers that must pass before a result is believed: `check_build_current.sh` (the binaries match the sources), `check_sanitizer_link.sh` (the instrumentation is really linked), `check_backend_symbols.sh` (one optimized backend is linked, no portable-C), and under `tools/audit/` the gates that check the documents against the code: `check_spec_constants.sh`, `check_spec_vocabularies.py`, `check_mutation_anchors.py` and `check_hardening.sh`. Not part of the build |
 
 ## License
 

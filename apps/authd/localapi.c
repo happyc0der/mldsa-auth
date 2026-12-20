@@ -798,13 +798,28 @@ static ev_action_t h_revoke_tokens(authd_app_t *app, authd_slot_t *slot, const r
     if (get_hex(req, "user", user, sizeof user, &user_len, 1u) != 0 || !id_valid(user, user_len)) {
         return send_err(slot, "malformed");
     }
-    size_t n = 0;
-    store_status_t s;
     if (kv_get(req, "handle") != NULL) {
         if (get_hex(req, "handle", handle, sizeof handle, &handle_len, 1u) != 0 ||
             !id_valid(handle, handle_len)) {
             return send_err(slot, "malformed");
         }
+    }
+    /* F419: an operator's tokens are ended from admin.sock only, matching
+     * REVOKE-DEVICE (F171/F172), RECOVERY-ISSUE and RECOVERY-USE. */
+    if (!slot->is_admin) {
+        store_role_t role = STORE_ROLE_USER;
+        char status[16];
+        const store_status_t ur = store_get_user(app->store, user, user_len, &role, status, sizeof status);
+        if (ur != STORE_OK && ur != STORE_ERR_NOT_FOUND) {
+            return send_err(slot, "internal");
+        }
+        if (ur == STORE_OK && role == STORE_ROLE_OPERATOR) {
+            return send_err(slot, "not-permitted");
+        }
+    }
+    size_t n = 0;
+    store_status_t s;
+    if (kv_get(req, "handle") != NULL) {
         s = store_delete_tokens_for_handle(app->store, user, user_len, handle, handle_len, &n);   /* F123 */
     } else {
         s = store_delete_tokens_for_user(app->store, user, user_len, &n);
@@ -1061,6 +1076,18 @@ static ev_action_t h_list_devices(authd_app_t *app, authd_slot_t *slot, const re
     if (get_hex(req, "user", user, sizeof user, &user_len, 1u) != 0 || !id_valid(user, user_len)) {
         return send_err(slot, "malformed");
     }
+    /* F419: an operator's devices are listed from admin.sock only. */
+    if (!slot->is_admin) {
+        store_role_t role = STORE_ROLE_USER;
+        char status[16];
+        const store_status_t ur = store_get_user(app->store, user, user_len, &role, status, sizeof status);
+        if (ur != STORE_OK && ur != STORE_ERR_NOT_FOUND) {
+            return send_err(slot, "internal");
+        }
+        if (ur == STORE_OK && role == STORE_ROLE_OPERATOR) {
+            return send_err(slot, "not-permitted");
+        }
+    }
     resp_t body;
     resp_init(&body);
     list_ctx_t c = { &body, 0u, 0 };
@@ -1256,8 +1283,9 @@ static ev_action_t h_recovery_issue(authd_app_t *app, authd_slot_t *slot, const 
     }
 
     size_t superseded = 0;
-    const store_status_t rs = store_recovery_replace(app->store, user, user_len, hp, count,
-                                                     app->now_unix, &superseded);
+    const int clear_lockout = slot->is_admin ? 1 : 0;
+    const store_status_t rs = store_recovery_replace_ex(app->store, user, user_len, hp, count,
+                                                        app->now_unix, clear_lockout, &superseded);
     if (rs == STORE_ERR_NOT_FOUND) {
         /* V4-369 (F813): the user went between the check and the write
          * (another writer); logged like every other refusal (spec 8). */

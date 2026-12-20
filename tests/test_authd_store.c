@@ -2819,6 +2819,50 @@ int main(void)
         store_close(s);
     }
 
+    /* ---- V4-394 (F436, F814): store_recovery_replace_ex clear_lockout ---- */
+    {
+        store_t *s = fresh_store("repl_lock.sqlite3", dbp, sizeof dbp);
+        if (s == NULL) { printf("FAIL: open repl_lock\n"); return 1; }
+        CHECK(store_add_user(s, U1, sizeof U1, STORE_ROLE_USER) == STORE_OK, "repl_lock: user added");
+        int locked = 0;
+        int64_t until = 0;
+        int fails = 0;
+        for (int i = 0; i < 5; i++) {
+            CHECK(store_recovery_note_failure(s, U1, sizeof U1, 1000, 5, 3600, &locked, &until) == STORE_OK,
+                  "repl_lock: failure noted");
+        }
+        CHECK(locked == 1 && until == 4600, "repl_lock: locked after five failures");
+        const char *g1[] = { "hash-l1" };
+        const char *g2[] = { "hash-l2" };
+        CHECK(store_recovery_replace_ex(s, U1, sizeof U1, g1, 1, 1100, 0, NULL) == STORE_OK,
+              "repl_lock: replace with clear_lockout=0 succeeds");
+        CHECK(store_recovery_lock_state(s, U1, sizeof U1, 1100, &locked, &until, &fails) == STORE_OK &&
+              locked == 1 && until == 4600,
+              "repl_lock: clear_lockout=0 preserves active lockout (F814)");
+        /* Fault rollback check: a fault mid-transaction leaves lockout intact. */
+        int faulted = 0;
+        for (int fp = 0; fp < 10; fp++) {
+            store_fault_arm_write(fp);
+            const store_status_t fr = store_recovery_replace_ex(s, U1, sizeof U1, g2, 1, 1200, 1, NULL);
+            const int fired = store_fault_arm_write_left() == -1;
+            store_fault_arm_write(-1);
+            if (fired) {
+                faulted++;
+                CHECK(fr != STORE_OK &&
+                      store_recovery_lock_state(s, U1, sizeof U1, 1200, &locked, &until, &fails) == STORE_OK &&
+                      locked == 1 && until == 4600,
+                      "repl_lock: faulted clear_lockout=1 rolls back lockout reset");
+            }
+        }
+        CHECK(faulted >= 2, "repl_lock: write faults fired inside store_recovery_replace_ex");
+        CHECK(store_recovery_replace_ex(s, U1, sizeof U1, g2, 1, 1200, 1, NULL) == STORE_OK,
+              "repl_lock: replace with clear_lockout=1 succeeds");
+        CHECK(store_recovery_lock_state(s, U1, sizeof U1, 1200, &locked, &until, &fails) == STORE_OK &&
+              locked == 0 && until == 0 && fails == 0,
+              "repl_lock: clear_lockout=1 clears fail count and lockout atomically (F436)");
+        store_close(s);
+    }
+
     {
         char cmd[640];
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

@@ -1,0 +1,5 @@
+RT1|^test_authd_localapi$|f419: active operator REVOKE-TOKENS on site.sock is refused not-permitted
+LD1|^test_authd_localapi$|f419: active operator LIST-DEVICES on site.sock is refused not-permitted
+RLK1|^test_authd_localapi$|f436: admin.sock RECOVERY-ISSUE clears the recovery lockout
+RLK2|^test_authd_localapi$|policy: issuing new codes does NOT lift the lockout
+KFP1|^authd_e2e$|client keygen did not print fp=<64-hex>

@@ -103,7 +103,7 @@ clang ships no libFuzzer runtime, hence Homebrew LLVM.
 
 ## Mutation campaigns
 
-1028 committed mutations in 185 campaigns, each a defect the tests must catch
+1033 committed mutations in 186 campaigns, each a defect the tests must catch
 **by name**. One campaign, on an ASan tree -- v72's two mutations take about
 twenty minutes; a larger one, such as v56's twenty, takes hours:
 
@@ -122,7 +122,7 @@ off Linux they read `SURVIVED(EXPECTED off Linux)` instead. Before editing sourc
 check that every campaign still applies:
 
 ```bash
-python3 tools/audit/check_mutation_anchors.py .                       # ALL ANCHORS OK (1083 anchors checked; 1028 mutations across 185 campaigns)
+python3 tools/audit/check_mutation_anchors.py .                       # ALL ANCHORS OK (1088 anchors checked; 1033 mutations across 186 campaigns)
 ```
 
 ## The formal model
@@ -169,7 +169,7 @@ sh tests/deploy_checks.sh    # systemd's own analysers on the unit (Docker); exp
 The queries behind [ADVISORIES.md](ADVISORIES.md), repeatable as written:
 
 ```bash
-curl -s -X POST https://api.osv.dev/v1/query -d '{"commit":"5a1a854b0dc9f2141bdc771c555ee60c37950183"}'   # liboqs 0.16.0
+curl -s -X POST https://api.osv.dev/v1/query -d '{"commit":"53cad902c0e2b9104de2497c0cf2c86d1f6a2b83"}'   # liboqs 0.17.0
 curl -s -X POST https://api.osv.dev/v1/query -d '{"commit":"77e1ce5d6dee871c49ef211222ba18ef0c486bda"}'   # libsodium 1.0.22
 curl -s -X POST https://api.osv.dev/v1/query -d '{"commit":"b09c88c14082339b66c7b7158d609a771e64ca69"}'   # SQLite 3.53.4
 curl -s -X POST https://api.osv.dev/v1/query -d '{"commit":"979a07af38c8fb1d344253f59736cbfa91bd0a66"}'   # SQLite 3.50.1: the control, returns CVE-2025-6965
@@ -178,11 +178,12 @@ curl -s "https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe
 gh api repos/open-quantum-safe/liboqs/security-advisories
 ```
 
-On 2026-10-20 (V4-38) the three pinned commits returned no vulnerabilities
-and the control returned CVE-2025-6965. NVD returned 8 matches for liboqs and
-1 for SQLite 3.53.4 (CVE-2022-31631, a PHP bug). GitHub returned 8 liboqs
-advisories, one of them new since V4-14b (GHSA-xv6c-h66p-6mfq, in LMS, which
-is not compiled). ADVISORIES.md accounts for every one.
+On 2026-12-20 (V4-394) the three pinned commits (`liboqs 0.17.0`, `libsodium
+1.0.22`, `SQLite 3.53.4`) returned `{}` on OSV and the SQLite 3.50.1 control
+returned `CVE-2025-6965`. GitHub returned 12 liboqs advisories; `ADVISORIES.md`
+accounts for every one (zero exposed under `OQS_MINIMAL_BUILD`). NVD returned
+11 matches for `liboqs` (fixed at or before 0.17.0 or outside the minimal
+build).
 
 ## On Linux, without a Mac
 

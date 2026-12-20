@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.137, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391)
+# mldsa-authd — deployment specification (v1.138, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -615,16 +615,19 @@ is what separates the site from the proxy (erratum 134):
 | `EXCHANGE code= state=` | `OK token= user= handle= role= issued= expires=` / `ERR code=unknown\|expired\|used\|state-mismatch\|device-revoked\|user-disabled` |
 | `VERIFY token=` | `OK user= handle= role= issued= expires=` / `ERR code=unknown\|expired\|idle-expired\|device-revoked\|user-disabled` |
 | `LOGOUT token=` | `OK deleted=0\|1` |
-| `REVOKE-TOKENS user= [handle=]` | `OK count=` |
+| `REVOKE-TOKENS user= [handle=]` | `OK count=` / `ERR code=not-permitted` |
 | `REVOKE-DEVICE handle= [reason=]` | `OK` / `ERR code=unknown\|not-permitted` |
-| `LIST-DEVICES user=` | `OK count=` then `DEVICE handle= label= status= enrolled= last_seen= fp=` … `END` (`fp=` is the device's active key's and is empty for a device that has none, which a revoked device does not: erratum 174) / `ERR code=too-many` |
+| `LIST-DEVICES user=` | `OK count=` then `DEVICE handle= label= status= enrolled= last_seen= fp=` … `END` (`fp=` is the device's active key's and is empty for a device that has none, which a revoked device does not: erratum 174) / `ERR code=too-many\|not-permitted` |
 | `RECOVERY-ISSUE user= count=` | `OK codes=c1,c2,…` (returned once, never again) / `ERR code=invalid\|user-disabled\|not-permitted` |
 | `RECOVERY-USE user= code= [revoke=all\|none]` | `OK ticket= expires=` / `ERR code=invalid\|locked\|user-disabled\|not-permitted\|busy` |
 | `PING` | `OK version= schema= uptime=` |
 
 `REVOKE-TOKENS user= handle=` revokes only `user`'s tokens on `handle`: a
 handle that belongs to another user revokes nothing and answers `OK count=0`
-(erratum 50). Without `handle=` it revokes every token of `user`.
+(erratum 50). Without `handle=` it revokes every token of `user`. On
+`site.sock`, both `REVOKE-TOKENS` and `LIST-DEVICES` answer `not-permitted`
+for an **operator** account (active or disabled), matching `REVOKE-DEVICE`,
+`RECOVERY-ISSUE` and `RECOVERY-USE` (erratum 203, F419). Unknown users still answer `OK count=0` (followed by `END` for `LIST-DEVICES`).
 
 `ENROLL via=signup` is a site enrollment for a **new** account: it is refused
 `user-exists` if the user is already known, whatever its role or status, and
@@ -1091,7 +1094,10 @@ generation used (`used_from='superseded'`, never deleted) in the same
 transaction that inserts the new one. Left additive, the verify loop would
 grow by `count` on every issue and the bound that makes the blocking KDF
 acceptable — at most 16 unused codes, at most five attempts an hour — would
-mean nothing.
+mean nothing. `RECOVERY-ISSUE` on `admin.sock` clears `recovery_fail_count`
+and `recovery_locked_until` atomically in the same transaction (erratum 203,
+F436); `RECOVERY-ISSUE` on `site.sock` leaves both unchanged (F814), so the
+site cannot bypass lockout by re-issuing codes.
 
 **`revoke=`** on `RECOVERY-USE` defaults to `none`. `revoke=all` is the
 stolen-device path: every one of that user's active devices is revoked, their
@@ -1323,8 +1329,14 @@ either may run while the other is writing. The store is in WAL mode (§9), so
 its directory must be writable by whoever runs them, a backup's included
 (erratum 80).
 
-`authd_client`: `keygen`, `login`, `rotate`. `login` prints the login code as
-base64url for pasting into the site's form (milestone A has no browser).
+`authd_client`: `keygen`, `login`, `rotate`. `keygen` prints the 64-hex SHA-256
+key fingerprint (`fp=...` and `--expect-fp ...`) on standard error so the owner
+can compare it out of band before enrollment without running `sha256sum`
+(erratum 204, F897); standard output stays strictly `<handle>\n`. `login` prints
+the login code as base64url for pasting into the site's form (milestone A has
+no browser). `--state` on `login` and `rotate` binds the code to an external
+session value and is for operators and testing only — never pass a `--state`
+supplied by an untrusted page (erratum 204, F511).
 
 **A device passphrase comes from a file or from the terminal** (erratum 39):
 `--passphrase-file PATH` (§12's custody rules) or `--passphrase-prompt`, which
@@ -1448,6 +1460,11 @@ answered. The account page says "Not logged in" only when the site says so
 
 The enroll page asks the passphrase policy before it asks the site for
 anything (erratum 116): a passphrase the policy refuses causes no sign-up.
+Browser pages normalize new passphrases to Unicode NFC before policy checking
+and sealing (erratum 204, F904), and try NFC before raw typed bytes on open so
+pre-existing NFD envelopes still unlock (except when an interrupted pending
+rotation causes `flows.mjs` to wrap probe errors as `RecoveryUnresolved`); the
+native CLI passes raw UTF-8 bytes without Unicode normalization.
 It asks for persistent storage before the sign-up too (erratum 126), so a
 browser that holds that request until its prompt is answered holds the page
 before the invitation is used. A page gives up on a request to the site
@@ -3109,3 +3126,10 @@ From the defensive review of the reference site:
 | 200 | 13, 14 | `authd_admin enroll-device` requires `--create` when `LIST-DEVICES` returns `OK count=0\nEND\n` (failing open with a warning on transport or non-`too-many` errors); `PP_CONTROL` refuses ASCII control bytes (`0x00..0x1F`, `0x7F`) in new passphrases; browser rotation uses `ccw_seal_rotation_identity` (verifying `cur_ek` without re-applying the policy to legacy passphrases) | Prevents typo account creation (F920), closes control-byte acceptance in new passphrases (F903), and unblocks key rotation for legacy browser identities (F902) |
 | 201 | 16 | `deploy/mldsa-authd.service` sets `StartLimitIntervalSec=20`, `StartLimitBurst=5`, `RestartPreventExitStatus=2 3`, `RequiresMountsFor=/var/lib/mldsa-authd /etc/mldsa-authd`, and `time-sync.target`; `deploy/Caddyfile.example` ships `admin off`, timeouts, header strips, body limit, and isolation headers | Stops infinite 2 s restart loops on refused configs and avoids repeat Argon2id unseals on exit 2/3 without blocking maintenance restarts (F273, V4-391), and hardens shipped proxy, unit, dependency-fetch, and runbook defaults (F923) |
 | 202 | 16, 18 | Secondary IPv6 `/48` aggregate bucket (`RATELIMIT_P48_ENTRIES=2048`, 4× `per_min`/`burst`/`max_conns`), in-place two-pass swap-rehash (<= live SipHash calls, O(1) stack), 4-way set-associative per-handle refund cap (`32` per `10000` ms across `1024` slots), loopback TCP slot cap (`max(1, min(16, slot_cap / 4))`) when a WS listener is registered, 1/s WARN throttles on `accept-refused-no-slot`, `refused-no-client-address`, `refused-rate-limited` (429 and 503 separately), and `server-hello-failed detail=ledger-full`, and `--check-config` F910 warnings (including the 1 s global burst and `/48` ceiling) | Mitigates IPv6 `/48` rotation (F910, open in part), unbounded per-handle refunds (F911, open in part), loopback starvation of proxied logins (F309, open in part), and peer-driven WARN floods (F913) |
+
+### Revision v1.138 (V4-394)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 203 | 8, 10.3 | On `site.sock`, `REVOKE-TOKENS` and `LIST-DEVICES` refuse operator accounts (active or disabled) with `not-permitted` (unknown users still return `OK count=0`). `RECOVERY-ISSUE` on `admin.sock` clears `recovery_fail_count` and `recovery_locked_until` atomically in the same transaction (`store_recovery_replace_ex`); `site.sock` leaves lockout unchanged | Completes Req 11 operator isolation on `site.sock` (F419), gives operators a sanctioned recovery-lockout reset (F436), and settles F814 explicitly |
+| 204 | 13, 14 | `authd_client keygen` prints the key's 64-hex SHA-256 fingerprint (`fp=` and `--expect-fp`) on stderr while keeping stdout `<handle>\n`; `--state` is documented as operators and testing only; browser pages normalize new passphrases to Unicode NFC and retry raw bytes on `decryption-failed` before any frame is sent | Gives owners the key fingerprint at generation (F897), states the CLI pasted-code phishing boundary (F511), and avoids NFC/NFD unlock mismatches across browser input methods (F904) |

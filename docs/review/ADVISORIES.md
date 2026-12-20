@@ -1,8 +1,8 @@
 # Pinned dependencies against published advisories
 
-Checked **2026-09-27 (23:07 UTC)** for the review packet (V4-14b), and every
-query repeated on **2026-10-20** (V4-38): one new liboqs advisory, not
-exposed, and otherwise the same answers. Until the first
+Checked **2026-09-27 (23:07 UTC)** for the review packet (V4-14b), repeated
+**2026-10-20** (V4-38), and repeated **2026-12-20** (V4-394) after upgrading
+`liboqs` from `0.16.0` to **`0.17.0`**. Until the first
 check, the V4-1 audit said plainly that nobody had ever compared the pinned
 versions with published advisories. This page records **what was asked, of
 whom, and what came back — including "nothing"** — so a reviewer can repeat it
@@ -12,7 +12,7 @@ and see what a clean answer is worth.
 
 | Component | Version | Pinned by | Role |
 |---|---|---|---|
-| liboqs | 0.16.0 | git commit `5a1a854b0dc9f2141bdc771c555ee60c37950183`, verified twice at build time | ML-DSA-65, ML-KEM-768 (`OQS_MINIMAL_BUILD`: nothing else is compiled) |
+| liboqs | 0.17.0 | git commit `53cad902c0e2b9104de2497c0cf2c86d1f6a2b83`, verified twice at build time | ML-DSA-65, ML-KEM-768 (`OQS_MINIMAL_BUILD`: nothing else is compiled) |
 | libsodium | 1.0.22 | tarball SHA-256 `adbdd8f1…3349` | X25519, ChaCha20-Poly1305, Argon2id, HKDF-SHA256, BLAKE2b, `secure_mem` |
 | SQLite | 3.53.4 (`3530400`) | amalgamation SHA3-256 `628a44cf…934e` | the daemon's store |
 | Emscripten | 6.0.9 | exact version refused otherwise at configure; emsdk commit `5eb0bde7` in CI | compiles the browser module |
@@ -25,7 +25,7 @@ this check.
 
 1. **OSV.dev by source commit.** Each pinned release was resolved to its git
    commit and queried (`POST https://api.osv.dev/v1/query {"commit": …}`):
-   liboqs `5a1a854b`, libsodium `77e1ce5d` (both the `1.0.22` and
+   liboqs `53cad902` (upgraded from `5a1a854b` / 0.16.0 in V4-394), libsodium `77e1ce5d` (both the `1.0.22` and
    `1.0.22-RELEASE` tags point at it), SQLite `b09c88c1` (`version-3.53.4`),
    Emscripten `4e422385` (`6.0.9`).
 2. **NVD.** Keyword search for `libsodium`, `liboqs` and `emscripten`, and
@@ -45,51 +45,40 @@ each channel was also run against a version known to be affected:
 
 ## What came back
 
-**liboqs 0.16.0 — two advisories affect this version, both in code this
-build does not compile.**
+**liboqs 0.17.0 — zero exposed advisories (re-checked 2026-12-20, V4-394).**
 
-- **GHSA-xv6c-h66p-6mfq / CVE-2026-104255** (2026-10-06, medium; found when
-  V4-38 re-ran these queries): in the LMS stateful-signature wrapper, lock
-  callbacks fail open, so an LM-OTS key can be reused and a signature forged.
-  Verification also fails to check the parameter set, and there are three
-  out-of-bounds or exhaustion defects on LMS key generation and signing.
-  - **Range:** 0.11.0 through 0.16.0, patched in **0.17.0** (not yet
-    released).
-  - **Reach:** every part needs `OQS_ENABLE_SIG_STFL_LMS=ON`, and most also
-    need `OQS_HAZARDOUS_EXPERIMENTAL_ENABLE_SIG_STFL_KEY_SIG_GEN`.
-  - **This build:** `OQS_ENABLE_SIG_STFL_LMS:BOOL=OFF` and
-    `OQS_HAZARDOUS_EXPERIMENTAL_ENABLE_SIG_STFL_KEY_SIG_GEN:BOOL=OFF`, with
-    the same minimal build as below. The built `liboqs.a`'s 21
-    `OQS_SIG_STFL_*` symbols are the generic stateful-signature dispatcher,
-    which with no stateful algorithm compiled has nothing to dispatch to.
-    No LMS, HSS or LM-OTS symbol is present (the advisory's exported
-    `OQS_SIG_STFL_alg_lms_verify` included), and `liboqs_minimal` fails the
-    build if one ever is. Recorded under F91.
-
-- **GHSA-wh5q-mpc8-67wf** (2026-09-22, medium): a heap out-of-bounds read in
-  LMS/HSS signature verification, patched in **0.17.0** — so 0.16.0 is in
-  range. The build sets `OQS_MINIMAL_BUILD="SIG_ml_dsa_65;KEM_ml_kem_768"`,
-  and the built `liboqs.a` holds **0** LMS/HSS symbols and **0** XMSS symbols,
-  against 8 ML-DSA ones (the control that `nm` found the library at all).
-  Recorded as audit finding **F91**. **0.17.0 has not been released** (checked
-  again 2026-09-28: the latest release is 0.16.0), so the pin stays on a
-  release. Instead the claim no longer rests on a build flag: the CTest
-  `liboqs_minimal` reads the built archive and fails if any LMS, HSS, LM-OTS
-  or XMSS symbol appears in it. Move to 0.17.0 when it exists.
-- Every other liboqs advisory is fixed at or before 0.16.0:
+- **GHSA-xv6c-h66p-6mfq / CVE-2026-104255** (2026-10-06, medium; LMS lock
+  callbacks) and **GHSA-wh5q-mpc8-67wf / CVE-2026-104254** (2026-09-22, medium;
+  LMS/HSS verification heap OOB read): both affect `<= 0.16.0` and are fixed in
+  **0.17.0** (released 2026-12-09). In addition, `OQS_MINIMAL_BUILD` does not
+  compile LMS/HSS/XMSS, and CTest `liboqs_minimal` fails if any LMS, HSS,
+  LM-OTS or XMSS symbol appears in `liboqs.a`. Audit finding **F91** is closed.
+- **GHSA-4v62-6gqr-8xw7** (2026-11-25, medium; no CVE): out-of-bounds read in
+  SLH-DSA signature verification (`src/sig/slh_dsa/slh_dsa_c/`), fixed in
+  **0.17.0** (commit `98e0db3`). This build also
+  sets `OQS_MINIMAL_BUILD="SIG_ml_dsa_65;KEM_ml_kem_768"`, so SLH-DSA/SPHINCS+
+  is not compiled; since V4-394 `tests/liboqs_minimal.sh` fails if any
+  SLH-DSA or SPHINCS+ symbol appears in `liboqs.a`.
+- The remaining 9 of 12 liboqs GitHub advisories (on 2026-12-20) are fixed at
+  or before 0.16.0:
+  - GHSA-jr5q-r9qx-v738 / CVE-2026-47738 (2026-11-02, medium): NTRU KEMs
+    (`<= 0.15.0`, not compiled).
+  - GHSA-454p-339c-wp9p (2026-11-25, high): CROSS signature verification
+    (`<= 0.15.0`, not compiled).
+  - GHSA-5c97-hp95-vg56 / CVE-2026-44519 (2026-11-02, medium): FrodoKEM
+    (`<= 0.15.0`, not compiled).
   - GHSA-2wxh-55qf-c7wg / CVE-2026-46344 and GHSA-wf7v-fhxj-73m2 /
     CVE-2026-44518: XMSS, fixed in 0.16.0, and not compiled.
   - GHSA-qq3m-rq9v-jfgm / CVE-2025-52473: HQC, fixed in 0.14.0.
-  - GHSA-3rxw-4v8q-9gq5 / CVE-2025-48946: an HQC design flaw.
+  - GHSA-3rxw-4v8q-9gq5 / CVE-2025-48946: an HQC design flaw (`<= 0.13.0`).
   - GHSA-gpf4-vrrw-r8v7 / CVE-2024-54137: HQC, fixed in 0.12.0.
   - GHSA-f2v9-5498-2vpp / CVE-2024-36405: Kyber reference timing, fixed in
     0.10.1.
   - CVE-2024-31510: ML-DSA-44 IPD AVX2 in v0.10.0. That is NVD-only, and
     names a component and version this build does not use.
-  - CVE-2024-37305, the eighth NVD match for "liboqs", is in oqs-provider,
-    the separate OpenSSL provider built on liboqs, which this project does
-    not use. NVD did not yet list CVE-2026-104255 on 2026-10-20; GitHub's
-    advisory is the source for it.
+  - CVE-2024-37305, among NVD's 11 matches for "liboqs" on 2026-12-20, is in
+    `oqs-provider` (the separate OpenSSL provider built on liboqs), which this
+    project does not use. OSV returned `{}` for `53cad902`.
 
 **libsodium 1.0.22 — no advisory affects it.**
 
@@ -105,10 +94,11 @@ build does not compile.**
   Unbound), not libsodium itself. libsodium publishes no GitHub security
   advisories.
 
-**SQLite 3.53.4 — none.** OSV by commit returns nothing. NVD's one CPE match,
-CVE-2022-31631, is a PHP `PDO::quote()` bug filed under SQLite's product name,
-not a defect in SQLite. The four SQLite CVEs NVD lists against 3.50.1 are
-absent at 3.53.4.
+**SQLite 3.53.4 — none.** OSV by commit returns nothing (re-checked
+2026-12-20; SQLite 3.50.1 control returned CVE-2025-6965). NVD's
+`virtualMatchString` query on 2026-12-20 returned 29 historical CVEs from
+2008–2025 (including CVE-2025-29088, fixed before 3.53.4); none affect 3.53.4.
+The four SQLite CVEs NVD lists against 3.50.1 remain absent on OSV for 3.53.4.
 
 **Emscripten 6.0.9 — none.** OSV by commit returns nothing. NVD's six matches
 for "emscripten" are defects in software built with it or around it (stb_image,

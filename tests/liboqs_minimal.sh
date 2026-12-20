@@ -4,12 +4,13 @@
 #
 #   sh liboqs_minimal.sh <path to liboqs.a>
 #
-# liboqs 0.16.0 is in range of GHSA-wh5q-mpc8-67wf, an out-of-bounds read in
-# LMS/HSS verification, and was in range of two XMSS advisories before it.
-# This build is not exposed because OQS_MINIMAL_BUILD compiles neither -- but
-# until now that was a claim resting on a CMake variable, which one edit could
-# widen without any test noticing. This reads the ARCHIVE: no stateful-
-# signature ALGORITHM (LMS, HSS, LM-OTS, XMSS, XMSS^MT) may be in it. liboqs'
+# liboqs 0.17.0 patches GHSA-wh5q-mpc8-67wf (CVE-2026-104254) and
+# GHSA-xv6c-h66p-6mfq (CVE-2026-104255) in LMS/HSS, and GHSA-4v62-6gqr-8xw7
+# concerns SLH-DSA signature verification, which OQS_MINIMAL_BUILD does not
+# compile. Until V4-14d that claim rested on a CMake variable, which one edit
+# could widen without any test noticing. This reads the ARCHIVE: no stateful-
+# signature ALGORITHM (LMS, HSS, LM-OTS, XMSS, XMSS^MT) and no SLH-DSA/SPHINCS+
+# algorithm may be in it. liboqs'
 # generic dispatcher (sig_stfl.c: OQS_SIG_STFL_new, _verify, the secret-key
 # object) is compiled into every build and is allowed -- with no algorithm
 # enabled it has nothing to dispatch to, and the advisories are in the
@@ -38,4 +39,10 @@ if [ -n "$STATEFUL" ]; then
     fail "liboqs contains stateful-signature code (LMS/HSS/XMSS): the build is no longer minimal (F91)"
 fi
 echo "PASS: liboqs: no LMS, HSS, LM-OTS or XMSS symbol -- not exposed to GHSA-wh5q-mpc8-67wf or the XMSS advisories"
+SLHDSA=$(printf '%s\n' "$SYMS" | grep -iE '(^|_)(slh_dsa|slhdsa|sphincs|slh_sign_internal|slh_verify_internal)(_|$)' || true)
+if [ -n "$SLHDSA" ]; then
+    printf '%s\n' "$SLHDSA" | head -5
+    fail "liboqs contains SLH-DSA/SPHINCS+ code: the build is no longer minimal (GHSA-4v62-6gqr-8xw7)"
+fi
+echo "PASS: liboqs: no SLH-DSA or SPHINCS+ symbol -- not exposed to GHSA-4v62-6gqr-8xw7"
 echo "All checks passed"

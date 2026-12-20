@@ -1,4 +1,4 @@
-import { boot, session, post, report, val, bytesToHex, hexToBytes, secret, action } from './common.mjs';
+import { boot, session, post, report, val, bytesToHex, hexToBytes, secret, action, nfcPassphrase } from './common.mjs';
 import { IdentityStore } from '/client/store.mjs';
 import * as flows from '/client/flows.mjs';
 
@@ -7,7 +7,7 @@ const meter = document.getElementById('meter');
 const REASONS = { 1: 'repeated characters', 2: 'a run like abc or 321', 4: 'a keyboard walk',
                   8: 'one piece repeated', 16: 'only one kind of character', 32: 'common words' };
 document.getElementById('passphrase').addEventListener('input', () => {
-  const v = client.checkPassphrase(val('passphrase'));
+  const v = client.checkPassphrase(nfcPassphrase(val('passphrase')));
   const why = Object.entries(REASONS).filter(([bit]) => v.reasons & Number(bit)).map(([, t]) => t);
   meter.textContent = v.ok ? `acceptable (~${v.bits} bits estimated)`
     : ['', 'not valid text', 'too long', `too short (${v.codePoints} of 12 characters)`,
@@ -17,7 +17,7 @@ document.getElementById('passphrase').addEventListener('input', () => {
 document.body.dataset.ready = '1';
 
 action('go', async () => {
-  const passphrase = secret('passphrase');     // emptied whatever happens next (F237)
+  const passphrase = nfcPassphrase(secret('passphrase'));     // emptied whatever happens next (F237)
   // The invitation is the site's secret: read once and emptied, like the
   // passphrase (V4-188).
   const invite = secret('invite');

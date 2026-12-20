@@ -384,8 +384,14 @@ store_status_t store_list_unused_recovery_codes(const store_t *s,
  * forever -- without it each re-issue would lengthen the loop, and the measured
  * worst case would mean nothing. Used codes are never deleted (§10.3), so the
  * superseded rows stay as history with used_from='superseded'.
- * The lockout is deliberately NOT cleared here: it is a rate limit on guessing,
- * and clearing it on issue would make issuing a way to bypass it. */
+ * When `clear_lockout` is non-zero (administrative RECOVERY-ISSUE, F436),
+ * recovery_fail_count and recovery_locked_until are reset in the same
+ * transaction. When zero (site RECOVERY-ISSUE, F814), the lockout is kept. */
+store_status_t store_recovery_replace_ex(store_t *s, const uint8_t *user_id, size_t user_id_len,
+                                         const char *const *pwhash_strs, size_t n,
+                                         int64_t now, int clear_lockout, size_t *superseded_out);
+
+/* Convenience wrapper calling store_recovery_replace_ex with clear_lockout=0. */
 store_status_t store_recovery_replace(store_t *s, const uint8_t *user_id, size_t user_id_len,
                                       const char *const *pwhash_strs, size_t n,
                                       int64_t now, size_t *superseded_out);

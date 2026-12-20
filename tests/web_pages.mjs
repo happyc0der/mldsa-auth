@@ -33,6 +33,7 @@ class Sel extends El {
 globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; this.dataset = {}; }
   remove() { const p = this.parent; p.options.splice(p.options.indexOf(this), 1); } };
 const IDS = { login: [['passphrase', 'go', 'forget', 'status'], ['identity']],
+              enroll: [['user', 'invite', 'passphrase', 'meter', 'go', 'status'], []],
               account: [['who', 'passphrase', 'rotate', 'codes', 'logout', 'codelist', 'status'], []],
               recover: [['user', 'code', 'go', 'status'], []] };
 const json = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body),
@@ -153,6 +154,113 @@ try {
     await els.codes.fire('click');
     check(/did not answer with the codes, and they may have been issued anyway/.test(els.status.textContent),
           `account: new codes answered 200 with no codes say they may have been issued (${JSON.stringify(els.status.textContent)}) (V4-293)`);
+    Object.defineProperty(globalThis, 'navigator', { value: prevLocks, configurable: true });
+  }
+
+  // --- F904: browser passphrase NFC normalization and legacy NFD fallback ----
+  {
+    const nfd = 'Zu\u0308rich-cafe\u0301-99';
+    const nfc = nfd.normalize('NFC');
+    const seen = [];
+    const t = { store: new MemoryStore(), client: {
+      checkPassphrase: (p) => { seen.push(['check', p]); return { ok: true, verdict: 0, bits: 80, codePoints: p.length, reasons: 0 }; },
+      checkServerPin: () => {},
+      newIdentity: (p) => { seen.push(['new', p]); return { handle: 'hnfc', envelope: new Uint8Array([1]), publicImage: new Uint8Array([2]) }; },
+    } };
+    const prevLocks = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', { value: { locks: { request: (n, f) => f() } }, configurable: true });
+    const site = (url) => url === '/api/session' ? sess()
+      : url === '/api/signup' ? json(200, {})
+      : url === '/api/enroll' ? json(200, { user: 'alice', handle: 'hnfc' })
+      : json(200, {});
+    const { els } = await page('enroll', t, site);
+    els.user.value = 'alice'; els.invite.value = 'inv1'; els.passphrase.value = nfd;
+    await els.passphrase.fire('input');
+    await els.go.fire('click');
+    check(seen.length >= 3 && seen.every(([, p]) => p === nfc) && /^Enrolled alice/.test(els.status.textContent),
+          `enroll: NFD passphrase normalized to NFC for policy check and sealing (${seen.map(([k, p]) => `${k}=${p === nfc ? 'NFC' : 'raw'}`).join(', ')}) (F904)`);
+
+    const lstore = new MemoryStore();
+    await lstore.create({ handle: 'hleg', serverId: 'authd', serverPub: new Uint8Array([1, 2, 3]), envelope: new Uint8Array([9]) });
+    const tries = [];
+    const lt = { store: lstore, client: { login: async (p) => {
+      tries.push(p.passphrase === nfc ? 'NFC' : p.passphrase === nfd ? 'NFD' : 'other');
+      if (p.passphrase === nfc) {
+        throw Object.assign(new Error('decryption-failed'), { name: 'AuthdError', statusName: 'decryption-failed', framesSent: 0 });
+      }
+      return { code: new Uint8Array(32), close: async () => {} };
+    } } };
+    const lp = await page('login', lt, (url) => url === '/api/session' ? sess() : json(200, { user: 'alice', handle: 'hleg' }));
+    lp.els.passphrase.value = nfd;
+    await lp.els.go.fire('click');
+    check(tries.join(',') === 'NFC,NFD' && /^Logged in as alice/.test(lp.els.status.textContent),
+          `login: tries NFC first and falls back to raw NFD for legacy envelopes (${tries.join(',')}) (F904)`);
+
+    // events.length = 0 on retry and negative guard when framesSent > 0.
+    const gstore = new MemoryStore();
+    await gstore.create({ handle: 'hg', serverId: 'authd', serverPub: new Uint8Array([1, 2, 3]), envelope: new Uint8Array([9]) });
+    let gtries = 0;
+    const gt = { store: gstore, client: { login: async () => {
+      gtries++;
+      throw Object.assign(new Error('decryption-failed'), { name: 'AuthdError', statusName: 'decryption-failed', framesSent: 1 });
+    } } };
+    const gp = await page('login', gt, (url) => url === '/api/session' ? sess() : json(200, { user: 'alice', handle: 'hg' }));
+    gp.els.passphrase.value = nfd;
+    await gp.els.go.fire('click');
+    check(gtries === 1 && /decryption-failed/.test(gp.els.status.textContent),
+          `login: does not retry raw NFD when framesSent > 0 (${gtries}) (F904)`);
+
+    // account.mjs rotate & codes NFD fallback.
+    const astore = new MemoryStore();
+    await astore.create({ handle: 'ha', serverId: 'authd', serverPub: new Uint8Array([1, 2, 3]), envelope: new Uint8Array([9]) });
+    const rtries = [];
+    const ctries = [];
+    let codeCall = 0;
+    const at = { store: astore, client: {
+      rotateIdentity: (p) => {
+        rtries.push(p === nfc ? 'NFC' : p === nfd ? 'NFD' : 'other');
+        if (p === nfc) {
+          throw Object.assign(new Error('decryption-failed'), { name: 'AuthdError', statusName: 'decryption-failed', framesSent: 0 });
+        }
+        return { envelope: new Uint8Array([7]), publicImage: new Uint8Array([8]), handle: 'ha' };
+      },
+      login: async (p) => {
+        codeCall++;
+        if (codeCall > 1) {
+          ctries.push(p.passphrase === nfc ? 'NFC' : p.passphrase === nfd ? 'NFD' : 'other');
+          if (p.passphrase === nfc) {
+            throw Object.assign(new Error('decryption-failed'), { name: 'AuthdError', statusName: 'decryption-failed', framesSent: 0 });
+          }
+        }
+        return { code: new Uint8Array(32), close: async () => {}, rotate: async () => {} };
+      },
+    } };
+    const asite = (url) => url === '/api/me' ? json(200, { user: 'alice', handle: 'ha' })
+      : url === '/api/session' ? sess()
+      : url === '/api/recovery-codes' ? json(200, { codes: ['AAAA-BBBB-CCCC-DDDD'] })
+      : json(200, {});
+    const ap = await page('account', at, asite);
+    ap.els.passphrase.value = nfd;
+    await ap.els.rotate.fire('click');
+    const rotOk = rtries.join(',') === 'NFC,NFD' && /^Rotated:/.test(ap.els.status.textContent);
+    ap.els.passphrase.value = nfd;
+    await ap.els.codes.fire('click');
+    const codesOk = ctries.join(',') === 'NFC,NFD' && /AAAA-BBBB-CCCC-DDDD/.test(ap.els.codelist.textContent);
+    check(rotOk && codesOk, `account: rotate and codes try NFC first and fall back to raw NFD (rotate=${rtries.join(',')}, codes=${ctries.join(',')}) (F904)`);
+
+    // nfcPassphrase boundary + withNfcFallback onRetry reset.
+    const { nfcPassphrase, withNfcFallback } = await import(pathToFileURL(`${repo}/web/pages/common.mjs`).href);
+    const huge = 'e\u0301'.repeat(32769);
+    const ev = ['stale'];
+    await withNfcFallback(nfd, async (p) => {
+      if (p === nfc) {
+        ev.push('first');
+        throw Object.assign(new Error('decryption-failed'), { name: 'AuthdError', statusName: 'decryption-failed', framesSent: 0 });
+      }
+      ev.push('retry');
+    }, () => { ev.length = 0; });
+    check(nfcPassphrase(huge) === huge && nfcPassphrase(123) === 123 && ev.join(',') === 'retry',
+          `common: nfcPassphrase caps length/type and withNfcFallback runs onRetry before fallback (${ev.join(',')}) (F904)`);
     Object.defineProperty(globalThis, 'navigator', { value: prevLocks, configurable: true });
   }
 } catch (e) {

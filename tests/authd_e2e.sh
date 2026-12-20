@@ -1102,6 +1102,14 @@ echo "PASS: E2E: a .pub whose embedded id differs from --handle is refused"
     || fail "enroll-operator exited nonzero"
 grep -q '^OK fp=' "$TMP/enroll.txt" || fail "enroll-operator did not return a fingerprint"
 echo "PASS: E2E: the operator device is enrolled"
+KEYGEN_FP=$(sed -nE 's/.*\(fp=([0-9a-f]{64})\).*/\1/p' "$TMP/keygen.err" | head -n 1)
+[ -n "$KEYGEN_FP" ] || fail "client keygen did not print fp=<64-hex> on stderr (F897): $(cat "$TMP/keygen.err")"
+grep -qF -- "--expect-fp $KEYGEN_FP" "$TMP/keygen.err" \
+    || fail "client keygen did not print matching --expect-fp on stderr (F897): $(cat "$TMP/keygen.err")"
+ENROLL_FP=$(sed -nE 's/^OK fp=([0-9a-f]{64}).*/\1/p' "$TMP/enroll.txt" | head -n 1)
+[ "$KEYGEN_FP" = "$ENROLL_FP" ] \
+    || fail "client keygen fp=$KEYGEN_FP did not match enroll-operator OK fp=$ENROLL_FP (F897)"
+echo "PASS: E2E: authd_client keygen prints the key fingerprint matching enrollment (F897)"
 # Keep a copy of the pre-rotation key: after the rotation it must NOT work.
 cp "$TMP/dev/$HANDLE.ek" "$TMP/save-old.ek"
 cp "$TMP/dev/$HANDLE.pub" "$TMP/save-old.pub"   # the public half of that key, for the F227 leg

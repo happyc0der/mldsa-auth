@@ -1,4 +1,4 @@
-import { boot, session, loginParams, post, report, secret, b64url, action } from './common.mjs';
+import { boot, session, loginParams, post, report, secret, b64url, action, withNfcFallback } from './common.mjs';
 import * as flows from '/client/flows.mjs';
 
 const { client, store } = await boot();
@@ -73,7 +73,11 @@ action('go', async () => {
   const shownAtStart = list.selectedOptions[0];
   try {
     const sess = await session();
-    const s = await flows.login(client, store, loginParams(sess, chosen, passphrase), (e) => events.push(e));
+    const s = await withNfcFallback(
+      passphrase,
+      (p) => flows.login(client, store, loginParams(sess, chosen, p), (e) => events.push(e)),
+      () => { events.length = 0; },
+    );
     const code = b64url(s.code);
     // V4-293, F494: a login the daemon accepted confirms the key (F220), and
     // the list says so: it kept "(enrollment not confirmed)" and offered to

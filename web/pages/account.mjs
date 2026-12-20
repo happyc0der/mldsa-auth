@@ -1,4 +1,4 @@
-import { boot, session, loginParams, post, report, b64url, secret, action } from './common.mjs';
+import { boot, session, loginParams, post, report, b64url, secret, action, withNfcFallback } from './common.mjs';
 import { siteFetch } from './site-fetch.mjs';
 import * as flows from '/client/flows.mjs';
 
@@ -56,7 +56,11 @@ action('rotate', async () => {
   // dropped, so an outcome that is unknown read as a plain failure.
   const events = [];
   try {
-    await flows.rotate(client, store, loginParams(sess, me.handle, passphrase), (e) => events.push(e));
+    await withNfcFallback(
+      passphrase,
+      (p) => flows.rotate(client, store, loginParams(sess, me.handle, p), (e) => events.push(e)),
+      () => { events.length = 0; },
+    );
   } catch (e) {
     throw new Error((e?.message ?? String(e)) + (events.length ? ` (${events.join('; ')})` : ''));
   }
@@ -68,7 +72,10 @@ action('codes', async () => {
   // V4-62: minting codes needs a login, not only this session -- log in
   // again with this device's key and the passphrase, and send that code.
   const sess = await session();
-  const s = await flows.login(client, store, loginParams(sess, me.handle, passphrase));
+  const s = await withNfcFallback(
+    passphrase,
+    (p) => flows.login(client, store, loginParams(sess, me.handle, p)),
+  );
   const code = b64url(s.code);
   await s.close();
   let codes;

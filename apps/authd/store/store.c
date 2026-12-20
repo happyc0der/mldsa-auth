@@ -2776,9 +2776,9 @@ store_status_t store_list_unused_recovery_codes(const store_t *s,
     return r;
 }
 
-store_status_t store_recovery_replace(store_t *s, const uint8_t *user_id, size_t user_id_len,
-                                      const char *const *pwhash_strs, size_t n,
-                                      int64_t now, size_t *superseded_out)
+store_status_t store_recovery_replace_ex(store_t *s, const uint8_t *user_id, size_t user_id_len,
+                                         const char *const *pwhash_strs, size_t n,
+                                         int64_t now, int clear_lockout, size_t *superseded_out)
 {
     if (s == NULL || !id_ok(user_id, user_id_len) || pwhash_strs == NULL || n == 0u) {
         return STORE_ERR_ARG;
@@ -2851,11 +2851,37 @@ store_status_t store_recovery_replace(store_t *s, const uint8_t *user_id, size_t
     }
     if (r != STORE_OK) { tx_rollback(s); return r; }
 
+    /* F436: administrative RECOVERY-ISSUE clears recovery lockout atomically.
+     * Site RECOVERY-ISSUE passes clear_lockout=0 so callers cannot bypass it. */
+    if (clear_lockout != 0) {
+        st = NULL;
+        if (sqlite3_prepare_v2(s->db,
+                "UPDATE users SET recovery_fail_count = 0, recovery_locked_until = 0"
+                " WHERE user_id = ?1;", -1, &st, NULL) != SQLITE_OK) {
+            tx_rollback(s);
+            return STORE_ERR_DB;
+        }
+        if (sqlite3_bind_blob(st, 1, user_id, (int)user_id_len, SQLITE_TRANSIENT) != SQLITE_OK ||
+            sqlite3_step(st) != SQLITE_DONE) {
+            r = STORE_ERR_DB;
+        }
+        sqlite3_finalize(st);
+        if (r != STORE_OK) { tx_rollback(s); return r; }
+    }
+
     char detail[32];
     (void)snprintf(detail, sizeof detail, "issued-%zu", n);   /* one word (F396) */
     r = audit_append(s, "recovery-issue", user_id, user_id_len, NULL, 0u, detail, now);
     if (r != STORE_OK) { tx_rollback(s); return r; }
     return tx_commit(s);
+}
+
+store_status_t store_recovery_replace(store_t *s, const uint8_t *user_id, size_t user_id_len,
+                                      const char *const *pwhash_strs, size_t n,
+                                      int64_t now, size_t *superseded_out)
+{
+    return store_recovery_replace_ex(s, user_id, user_id_len, pwhash_strs, n,
+                                     now, 0, superseded_out);
 }
 
 store_status_t store_recovery_consume(store_t *s, int64_t code_id,

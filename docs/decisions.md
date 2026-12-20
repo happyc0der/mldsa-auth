@@ -25410,3 +25410,37 @@ interactions across the 184 Linux campaigns:
    the final passphrase and sanitizer scans at the end) so `SL2` and `SL3` are
    caught by `F868` directly before `V4-384`'s `.ek.next.leaked` assertions,
    with no changes to `spec_v211.txt` or `spec_v214.txt`.
+
+## V4-394 (2026-12-20): liboqs 0.17.0, site-socket operator isolation, admin recovery unlock, keygen fingerprint, browser NFC, and campaign v216
+
+Closed seven open findings:
+
+1. **`F91` (`liboqs 0.16.0 -> 0.17.0`):** bumped `MLDSA_LIBOQS_COMMIT` and
+   `GIT_TAG` to `0.17.0` (`53cad902c0e2b9104de2497c0cf2c86d1f6a2b83`, released
+   2026-12-09), patching `GHSA-wh5q-mpc8-67wf` (`CVE-2026-104254`) and
+   `GHSA-xv6c-h66p-6mfq` (`CVE-2026-104255`). Re-checked all advisories on
+   2026-12-20 (`docs/review/ADVISORIES.md`): OSV returned `{}` for `liboqs
+   0.17.0`, `libsodium 1.0.22`, and `SQLite 3.53.4` (control `SQLite 3.50.1`
+   returned `CVE-2025-6965`). Extended `tests/liboqs_minimal.sh` to forbid
+   SLH-DSA/SPHINCS+ symbols (`GHSA-4v62-6gqr-8xw7`) alongside LMS/HSS/LM-OTS/XMSS.
+2. **`F419` (`apps/authd/localapi.c`):** `REVOKE-TOKENS` and `LIST-DEVICES` on
+   `site.sock` now call `store_get_user` and return `not-permitted` for operator
+   accounts (active or disabled), matching `REVOKE-DEVICE`, `RECOVERY-ISSUE`,
+   and `RECOVERY-USE`; unknown users still return `OK count=0`.
+3. **`F436` / `F814` (`apps/authd/store/store.{h,c}`, `apps/authd/localapi.c`):**
+   added `store_recovery_replace_ex(..., int clear_lockout, ...)` with
+   `store_recovery_replace` forwarding `0`; `h_recovery_issue` passes
+   `slot->is_admin ? 1 : 0`, so `admin.sock` clears `recovery_fail_count` and
+   `recovery_locked_until` atomically while `site.sock` preserves lockout.
+4. **`F897` (`apps/authd/client_cli.c`):** `authd_client keygen` prints the
+   64-hex SHA-256 public-key fingerprint (`fp=...` and `--expect-fp ...`) on
+   stderr while keeping stdout strictly `<handle>\n`.
+5. **`F511` (`apps/authd/client_cli.c`, `deploy/RUNBOOK.md`, spec §13):**
+   documented `--state` as operators and testing only.
+6. **`F904` (`web/pages/{common,enroll,login,account}.mjs`, spec §14):**
+   normalized new browser passphrases to Unicode NFC with a single raw-byte
+   fallback on `AuthdError` `decryption-failed` (`framesSent === 0`) for legacy
+   envelopes; documented CLI raw UTF-8 behavior.
+7. **Campaign `v216` (`RT1`, `LD1`, `RLK1`, `RLK2`, `KFP1`):** added 5 must-kill
+   mutations bringing the committed suite to 1,033 mutations across 186
+   campaigns (1,088 anchors), and updated spec v1.138 (errata 203–204).

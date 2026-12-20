@@ -1632,19 +1632,75 @@ static void test_recovery_policy(void)
         snprintf(req, sizeof req, "REVOKE-DEVICE handle=%s reason=00", ophh);
         CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "ERR code=not-permitted"),
               "policy: an operator's device cannot be revoked from site.sock (F171)");
+        /* V4-394 (F419): nor can site.sock list an operator's devices or revoke its tokens. */
+        { uint8_t opth[STORE_HASH_BYTES]; memset(opth, 0xA9, sizeof opth);
+          char lreq[256], treq[256], threq[256];
+          CHECK(store_add_token(d.store, opth, OP, sizeof OP, OPH, sizeof OPH, NULL, 0,
+                                d.app.now_unix, d.app.now_unix + 3600, d.app.now_unix + 3600) == STORE_OK,
+                "f419: token added for operator device");
+          snprintf(lreq, sizeof lreq, "LIST-DEVICES user=%s", oph);
+          snprintf(treq, sizeof treq, "REVOKE-TOKENS user=%s", oph);
+          snprintf(threq, sizeof threq, "REVOKE-TOKENS user=%s handle=%s", oph, ophh);
+          CHECK(h_local_cmd(&d, fd, lreq, resp, sizeof resp) == 0 && starts(resp, "ERR code=not-permitted"),
+                "f419: active operator LIST-DEVICES on site.sock is refused not-permitted");
+          CHECK(h_local_cmd(&d, fd, treq, resp, sizeof resp) == 0 && starts(resp, "ERR code=not-permitted"),
+                "f419: active operator REVOKE-TOKENS on site.sock is refused not-permitted");
+          CHECK(h_local_cmd(&d, fd, threq, resp, sizeof resp) == 0 && starts(resp, "ERR code=not-permitted"),
+                "f419: active operator REVOKE-TOKENS handle= on site.sock is refused not-permitted");
+          store_token_verdict_t tv = STORE_TOKEN_UNKNOWN;
+          CHECK(store_verify_token(d.store, opth, d.app.now_unix, 0u, &tv, NULL) == STORE_OK && tv == STORE_TOKEN_OK,
+                "f419: operator token remains valid after refused site.sock REVOKE-TOKENS");
+          CHECK(h_local_cmd(&d, adm, lreq, resp, sizeof resp) == 0 && starts(resp, "OK count=1\n"),
+                "f419: admin.sock LIST-DEVICES still works for operator");
+          CHECK(h_local_cmd(&d, fd, "LIST-DEVICES user=6e6f626f6479", resp, sizeof resp) == 0 &&
+                starts(resp, "OK count=0\n"),
+                "f419: unknown user LIST-DEVICES on site.sock still returns OK count=0");
+          CHECK(h_local_cmd(&d, fd, "REVOKE-TOKENS user=6e6f626f6479", resp, sizeof resp) == 0 &&
+                starts(resp, "OK count=0\n"),
+                "f419: unknown user REVOKE-TOKENS on site.sock still returns OK count=0");
+          { char badreq[256];
+            snprintf(badreq, sizeof badreq, "REVOKE-TOKENS user=%s handle=zz", oph);
+            CHECK(h_local_cmd(&d, fd, badreq, resp, sizeof resp) == 0 && starts(resp, "ERR code=malformed"),
+                  "f419: malformed handle is rejected before operator role check"); }
+          CHECK(h_local_cmd(&d, adm, treq, resp, sizeof resp) == 0 && starts(resp, "OK count=1\n"),
+                "f419: admin.sock REVOKE-TOKENS still works for operator"); }
         /* V4-83, F172: nor when the operator is DISABLED -- whose key the
          * active-key lookup no longer returns. */
-        { char ope[160], dreq[256];
+        { char ope[160], dreq[256], lreq[256], treq[256];
           hx(ope, sizeof ope, OP, sizeof OP);
           snprintf(dreq, sizeof dreq, "DISABLE-USER user=%s", ope);
+          snprintf(lreq, sizeof lreq, "LIST-DEVICES user=%s", ope);
+          snprintf(treq, sizeof treq, "REVOKE-TOKENS user=%s", ope);
           CHECK(h_local_cmd(&d, adm, dreq, resp, sizeof resp) == 0 && starts(resp, "OK"), "policy: the operator is disabled");
           CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "ERR code=not-permitted"),
                 "policy: a DISABLED operator's device cannot be revoked from site.sock either (F172)");
+          CHECK(h_local_cmd(&d, fd, lreq, resp, sizeof resp) == 0 && starts(resp, "ERR code=not-permitted"),
+                "f419: disabled operator LIST-DEVICES on site.sock is refused not-permitted");
+          CHECK(h_local_cmd(&d, fd, treq, resp, sizeof resp) == 0 && starts(resp, "ERR code=not-permitted"),
+                "f419: disabled operator REVOKE-TOKENS on site.sock is refused not-permitted");
           snprintf(dreq, sizeof dreq, "ENABLE-USER user=%s", ope);
           CHECK(h_local_cmd(&d, adm, dreq, resp, sizeof resp) == 0 && starts(resp, "OK"), "policy: re-enabled"); }
         CHECK(h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 && starts(resp, "OK"),
               "policy: ...and can be from admin.sock");
         mldsa_keypair_free(&ok); } }
+
+    /* V4-394 (F436): admin.sock RECOVERY-ISSUE clears an active recovery lockout. */
+    { for (int i = 0; i < RECOVERY_LOCK_THRESHOLD; i++) {
+          snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", uh, wrong);
+          CHECK(h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 && starts(resp, "ERR code=invalid"),
+                "f436: wrong code counted toward re-lock");
+      }
+      snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", uh, wrong);
+      CHECK(h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 && starts(resp, "ERR code=locked"),
+            "f436: user is locked again before admin RECOVERY-ISSUE");
+      snprintf(req, sizeof req, "RECOVERY-ISSUE user=%s count=1", uh);
+      CHECK(h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 && starts(resp, "OK codes="),
+            "f436: admin.sock RECOVERY-ISSUE succeeds while locked");
+      char unlocked[BASE32_CODE_CHARS + 1u];
+      first_code(resp, unlocked);
+      snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s", uh, unlocked);
+      CHECK(h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK ticket="),
+            "f436: admin.sock RECOVERY-ISSUE clears the recovery lockout"); }
 
     /* --- a disabled user --- */
     snprintf(req, sizeof req, "DISABLE-USER user=%s", uh);

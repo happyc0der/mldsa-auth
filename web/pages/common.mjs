@@ -116,3 +116,26 @@ export const secret = (id) => {
   el.value = '';
   return v;
 };
+
+// F904: normalize new browser passphrases to Unicode NFC so identical text
+// typed via NFC and NFD input methods produces the same UTF-8 bytes.
+export function nfcPassphrase(s) {
+  return (typeof s === 'string' && s.length <= 65536) ? s.normalize('NFC') : s;
+}
+
+// Try NFC first; if a legacy envelope was sealed in raw (e.g. NFD) bytes and
+// opening failed before anything was sent, retry once with the raw input.
+// Does not cover a legacy NFD envelope that also has an interrupted pending
+// rotation, since flows.mjs wraps probe errors into RecoveryUnresolved.
+export async function withNfcFallback(raw, fn, onRetry = () => {}) {
+  const norm = nfcPassphrase(raw);
+  try {
+    return await fn(norm);
+  } catch (e) {
+    if (norm !== raw && e?.name === 'AuthdError' && e.statusName === 'decryption-failed' && e.framesSent === 0) {
+      onRetry();
+      return await fn(raw);
+    }
+    throw e;
+  }
+}

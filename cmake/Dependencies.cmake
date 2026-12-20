@@ -20,12 +20,12 @@ if(NOT CMAKE_VERSION VERSION_LESS 3.24)
   set(_mldsa_extract_timestamp DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 endif()
 
-# --- liboqs 0.16.0 ----------------------------------------------------------
+# --- liboqs 0.17.0 ----------------------------------------------------------
 # GIT_TAG confirmed literal (no "v" prefix) against the upstream release page:
-# https://github.com/open-quantum-safe/liboqs/releases/tag/0.16.0
+# https://github.com/open-quantum-safe/liboqs/releases/tag/0.17.0
 #
 # THE PIN IS THE COMMIT; THE TAG IS ONLY THE FETCH HINT (V2-2).
-# A git tag is mutable, so fetching "0.16.0" is not by itself a pin. The
+# A git tag is mutable, so fetching "0.17.0" is not by itself a pin. The
 # commit below is what this project is pinned to, and it is ENFORCED twice
 # by cmake/VerifyLiboqsCommit.cmake (see that file for the full rationale):
 #   1. as the PATCH_COMMAND, at population time, BEFORE liboqs's own
@@ -40,7 +40,7 @@ endif()
 # (ExternalProject.cmake). Setting GIT_TAG to the SHA would force a
 # full-history clone -- well above the ~160 MB shallow .git -- in every
 # build directory, for no gain the verification below does not already give.
-set(MLDSA_LIBOQS_COMMIT "5a1a854b0dc9f2141bdc771c555ee60c37950183")  # "0.16.0 release (#2491)", 2026-07-09
+set(MLDSA_LIBOQS_COMMIT "53cad902c0e2b9104de2497c0cf2c86d1f6a2b83")  # "0.17.0 release", 2026-12-09
 
 # OQS_MINIMAL_BUILD scopes the build to exactly one signature algorithm and
 # one KEM (spec-v2 Section 3): ML-DSA-65 for identity, ML-KEM-768 for the
@@ -181,7 +181,7 @@ endif()
 FetchContent_Declare(
   liboqs
   GIT_REPOSITORY ${_mldsa_oqs_repo}
-  GIT_TAG        0.16.0
+  GIT_TAG        0.17.0
   GIT_SHALLOW    TRUE
   PATCH_COMMAND  ${CMAKE_COMMAND}
                    -DSOURCE_DIR=<SOURCE_DIR>
