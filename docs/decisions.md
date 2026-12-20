@@ -25171,7 +25171,8 @@ diff, remediation landed in three local commits on branch `prod-v384`
 verification run next, after the trading-agent ET quiet window ends):
 
 - **V4-384 (`f12107a`):** leaked-key enrollment ticket invalidation
-  (preserving other users' tickets and recovery codes),
+  for the rotating user alongside that user's recovery codes (preserving
+  other users' tickets and recovery codes),
   `authd_app_close_handle_except()`, overflow-free `ranges_overlap()` in
   `mldsa_wrap.c` and `session.c` (checked before zeroing `sig_out`),
   replay-ledger capacity check before X25519 keygen / ML-KEM encaps /
@@ -25211,7 +25212,7 @@ verification run next, after the trading-agent ET quiet window ends):
 
 Owner-level cryptographic and policy notes (recorded, not changed here):
 
-- **F881 (recovery codes and TLS):** recovery codes are bearer secrets
+- **Recovery codes and TLS (owner note):** recovery codes are bearer secrets
   sent over HTTPS to the site before reaching `RECOVERY-USE` on the local
   Unix socket. The daemon's post-quantum layer protects device login and
   rotation handshakes, not an unencrypted or compromised TLS termination
@@ -25226,15 +25227,15 @@ Pending at the time of V4-386 (completed in V4-388 below except Wave 2 red-team
 audit and post-push CI/rehearse/Nightly).
 
 Counts: 1028 mutations, 185 campaigns, 1083 anchors; 925 findings (F148,
-F151, F152, F156, F288, F398, F419, F435, F436, F451, F453, F511, F549,
-F585, F609, F636, F644, F872, F892, F893, F897, F900, F901, F904, F908,
-F910 and F911 open); spec v1.137, 202 errata; 70 tests.
+F151, F152, F156, F288, F309, F398, F419, F435, F436, F451, F453, F511,
+F549, F585, F609, F636, F644, F872, F892, F893, F897, F900, F901, F904,
+F908, F910 and F911 open); spec v1.137, 202 errata; 70 tests.
 
 ## V4-387 — Shard nightly matrix, close F914, and streamline README
 
 - Added `tools/nightly_shard.py` to LPT-shard all 184 Linux mutation
   campaigns into 16 balanced shards (weights 107–108), keeping `v35` in
-  `mutations-macos`, reducing nightly from ~200 jobs to ~32.
+  `mutations-macos`, reducing nightly from 200 jobs to 32.
 - Closed `F914` across `.github/workflows/{ci,nightly,bench}.yml`,
   `tests/deploy_checks.sh`, and `tests/offline_build.sh` (Docker image
   pulls remain unretried). Fixed column-0 heredoc YAML bug in `ci.yml`.
@@ -25261,15 +25262,18 @@ Verified Sub-phase 2B results (all unpiped, Standing Rules 1–3):
 - **macOS (`v384_verify.sh` + `test_handshake` recheck):** `gcc-16 -O0/-O2 -c`
   passed on all touched C files (including `tests/test_handshake.c` after
   the `LF1` fix). Sanitizer link checks passed (`build-asan-p` 46/46,
-  `build-ubsan-p` 47/47). `ctest` passed: `build-p` 65/65 (418.94 s),
-  `build-asan-p` 65/65 (441.03 s), `build-ubsan-p` 65/65 (420.21 s),
+  `build-ubsan-p` 47/47). `ctest` passed: `build-p` 65/65 (63 run, 2 skipped;
+  418.94 s), `build-asan-p` 65/65 (63 run, 2 skipped; 441.03 s),
+  `build-ubsan-p` 65/65 (64 run, 1 skipped; 420.21 s),
   `build-wasm-p` 3/3 (0.46 s), `build-fuzz-p -L fuzz` 36/36 (376.12 s);
   rebuilt `test_handshake` passed on `build-p` (1.79 s), `build-asan-p`
   (2.93 s), and `build-ubsan-p` (1.76 s). Secret scan: 167 files scanned,
   0 violations (16 token-only), controls C1–C8 passed.
 - **WASM + Node integration:** `wasm_interop.mjs` passed (Argon2id 3/64 MiB:
-  126.0 ms; login round trip: 133.3 ms); `web_flows.mjs` passed (26.98 s,
-  including `F902` `rotateIdentity`); `site_sessions.mjs` passed.
+  126.0 ms; login round trip: 133.3 ms); `web_flows.mjs` passed (26.98 s;
+  exercises `rotateIdentity` with valid/wrong current passphrase, while
+  `test_client_wasm` tests legacy weak-passphrase exemption);
+  `site_sessions.mjs` passed.
 - **macOS ASan mutations:** `v214` 15/15 killed (`LK1` 2, `RC1` 2, `OV1` 1,
   `OV2` 1, `OV3` 4, `TY1` 1, `PC1` 1, `CW1` 1, `LM1` 1, `LM3`–`LM6` 1 each
   in initial run; `LF1` 1 and `LM2` 1 on recheck, clean suite 63 passed);
@@ -25289,4 +25293,44 @@ Verified Sub-phase 2B results (all unpiped, Standing Rules 1–3):
   (`fuzz_libfuzzer`) / 0 failed of 62 (411.01 s).
 - **Still pending post-push / Wave 2:** Wave 2 fresh-context 5-auditor
   red-team audit, systemd `rehearse` jobs, `caddy_proxy.sh`, Linux Clang
-  jobs, and the full 16-shard `nightly.yml` run on GitHub Actions.
+  jobs, and the full 16-shard `nightly.yml` run on GitHub Actions. Note:
+  Wave 1/2 audit JSONs, Python model checks, and raw task logs live outside
+  git as session artifacts.
+
+## V4-389 — Wave 2 red-team remediation
+
+Addressed the 2 High findings (`AUTHD-F1`, `AUTHD-F2`), real Medium findings
+across all 5 Wave 2 lanes, and documentation/spec honesty fixes:
+
+- **Rate limiter, event loop, and CLI (`apps/authd/`):** replaced per-slot
+  `erase_at()`/`erase_p48_at()` with an in-place two-pass swap-rehash
+  in `ratelimit_sweep()` (0 hashes when nothing expired; <= 1 SipHash per
+  survivor; O(1) stack). Raised `RATELIMIT_P48_ENTRIES` from `512` to `2048`
+  and added a `/48` ceiling warning plus the 1 s global burst to `peak_slots`
+  in `authd_cli_config_warnings_as()`. Made `ratelimit_admit()` probe before
+  committing so `DENY` never inserts new entries. Changed
+  `ratelimit_refund_for()` to a 4-way set-associative `1024`-slot table
+  (evicting lowest-count way when a set fills). Added `refill_steps()`
+  overflow clamp, separate `DENY_TABLE` (503) WARN throttle in
+  `authd_conn.c`, and corrected counter and `passphrase.h` rule-order
+  comments. Re-anchored `v215` `RL1` and `WN2` in `mutate_v215.py`.
+- **Deployment, CI, and tests:** fixed `deploy/Caddyfile.example` nested
+  upstream `proxy_protocol` comment and raised site `response_header_timeout`
+  to `60s`; fixed `deploy/RUNBOOK.md` step 22 root `--check-config`,
+  `--expect c`, `systemctl reset-failed`, WAL cleanup, and `time-sync.target`
+  note; tightened `deploy/mldsa-authd-backup.service.example` prune regex and
+  sandboxing; added split two-line seccomp filter (`EPERM`) and Node path
+  note to `deploy/mldsa-site.service.example`; made `fetch-deps.sh` `INT`/`TERM`
+  traps exit immediately; expanded `authd_e2e.sh` `scan_sanitizer_logs()` to
+  `*.out`/`*.txt`; tightened `check_claim_map.py` OPEN/row regexes and legacy
+  open-prose checks; expanded `ci.yml` secret scan across all 12 top-level
+  dirs (704 files, 0 violations) and asserted `consumer_cxx` `Passed` in
+  `ci.yml` and `gate_claims.sh`; added unit tests for `envelope_cost_ok`,
+  `16384`-entry sweep, `DENY_GLOBAL` zero-insert, 4-way refund cap, and
+  separate `DENY_TABLE` WARN throttle.
+- **Docs/spec honesty:** removed mis-cited `F881` from the recovery-codes
+  owner note, re-opened `F309` in part in `audit.md`/`docs/review/README.md`
+  (28 open rows in table 3), aligned `mldsa-authd-spec.md` header (`v1.137`)
+  and errata `197`/`198`/`200`/`202`, fixed `F918`/`F922`/`F923` attributions,
+  exact `nightly.yml` job count (`200` -> `32`), `headless Chromium` in
+  `README.md`.

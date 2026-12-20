@@ -22,6 +22,7 @@ User=www-data
 Group=www-data
 # Requires the mldsa-authd group (created in RUNBOOK step 4) to traverse /run/mldsa-authd/.
 SupplementaryGroups=mldsa-authd
+# Official Node.js binary tarballs install to /usr/local/bin/node instead of /usr/bin/node.
 ExecStart=/usr/bin/node /opt/mldsa-site/examples/site-node/server.mjs \
     --authd-site /run/mldsa-authd/site.sock \
     --server-id authd \
@@ -55,6 +56,11 @@ LimitCORE=0
 ProtectHostname=yes
 ProtectClock=yes
 RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# MemoryDenyWriteExecute=yes is omitted because V8 JIT requires W+X mappings.
 
 [Install]
 WantedBy=multi-user.target

@@ -15,9 +15,10 @@
  * passphrase it accepts can still be a bad one, and the enrollment page says
  * so. The rules, in order (first failure wins):
  *
- *   NOT_UTF8     not well-formed UTF-8 (a browser never sends this; a file can)
  *   TOO_LONG     more than PP_MAX_BYTES bytes
+ *   NOT_UTF8     not well-formed UTF-8 (a browser never sends this; a file can)
  *   TOO_SHORT    fewer than PP_MIN_CODE_POINTS characters (code points, not bytes)
+ *   CONTROL      contains an ASCII control character (code point < 0x20 or == 0x7F)
  *   COMMON       the passphrase, or its core with leading/trailing digits and
  *                symbols stripped, is in a pinned list of 9,913 common
  *                passwords (passphrase_common.c), compared case-insensitively

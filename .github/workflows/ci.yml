@@ -132,9 +132,8 @@ jobs:
           ctest --test-dir "$BUILD_DIR" -N -R '^consumer_cxx$' | grep -q 'Total Tests: 1' || \
             { echo "::error::consumer_cxx is not registered"; exit 1; }
           tools/check_build_current.sh "$BUILD_DIR" && ctest --test-dir "$BUILD_DIR" --output-on-failure | tee ctest.log
-          if grep -qE 'consumer_cxx.*(Skipped|\*\*\*Skipped)' ctest.log; then
-            echo "::error::consumer_cxx skipped on CI"; exit 1
-          fi
+          grep -qE 'Test +#[0-9]+: consumer_cxx \.+ +Passed' ctest.log || \
+            { echo "::error::consumer_cxx did not report Passed on CI"; exit 1; }
 
       - name: Environment block (records the CPU these results came from)
         run: |
@@ -236,7 +235,7 @@ jobs:
         run: |
           set -o pipefail
           ./build-fuzz/tests/fuzz/fuzz_keys_replay --scan-secret-dirs \
-            tests/fuzz/regressions tests/fuzz/dict tests/golden docs examples src apps web | tee scan.log
+            bench cmake deploy formal tools .github tests docs examples src apps web | tee scan.log
           grep -q " 0 violation" scan.log || { echo "::error::secret scan found violations"; exit 1; }
 
   release:

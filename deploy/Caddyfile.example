@@ -56,10 +56,18 @@
 			read_body 15s
 			idle 120s
 		}
+		# If Caddy sits behind an upstream CDN or TCP load balancer, nest both
+		# directives INSIDE this `servers { ... }` block (never trust
+		# X-Forwarded-For from arbitrary peers):
+		#   listener_wrappers {
+		#       proxy_protocol {
+		#           allow <UPSTREAM_CIDR>
+		#           fallback_policy reject
+		#       }
+		#       tls
+		#   }
+		#   trusted_proxies static <UPSTREAM_CIDR>
 	}
-	# If Caddy sits behind an upstream CDN or TCP load balancer, configure
-	# `listener_wrappers { proxy_protocol }` and `trusted_proxies static <CIDR>`
-	# here; never trust X-Forwarded-For from arbitrary peers.
 	log default {
 		format filter {
 			wrap console
@@ -172,7 +180,10 @@ authd.example.com {
 		reverse_proxy 127.0.0.1:9080 {
 			transport http {
 				dial_timeout 3s
-				response_header_timeout 35s
+				# Worst-case sequential daemon calls in server.mjs (e.g.
+				# /api/recovery-codes: 30s exchange + 10s logout + 10s issue = 50s);
+				# note browser site-fetch.mjs still times out at 30s.
+				response_header_timeout 60s
 			}
 		}
 	}

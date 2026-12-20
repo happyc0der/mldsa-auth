@@ -97,18 +97,19 @@ page said only F91 until V4-38, F120):
 | F15 | Info | v1's x86_64 performance target was never measured on x86_64, and v1's code is gone, so it cannot be |
 | F17 | Med | Req 4.9 (no secret-dependent control flow) is partly pinned: since V4-15b a gate fails if a constant-time comparison site stops using one, but nothing measures timing. Req 4.8, its other half, closed in V4-11. Since V4-65 one path is measured, §7.3's decoy flow (`bench_decoy`), and it found F135 |
 
-Twenty-seven more are open in the register, each with its reasons there. This list
+Twenty-eight more are open in the register, each with its reasons there. This list
 was missing all of them until V4-266, and since V4-268
 `tools/audit/check_claim_map.py` fails if a row the register marks OPEN has
 no row here:
 
 | Finding | Severity | In one line |
 |---|---|---|
+| F309 | Med | Open in part: V4-385 caps concurrent loopback TCP slots at `max(1, min(16, slot_cap / 4))` when a WS listener is registered, reserving remaining slots for proxied browser logins. Loopback TCP handshakes still bypass the per-address rate bucket and spend ML-DSA signatures (set `listen_port = 0` to disable where operators use the browser) |
 | F892 | Med | The identity key signs a bare 32-byte digest under an empty ML-DSA context, and `mldsa_sign` is exported: a program of the owner's that also signs a peer's challenges with that key signs handshakes for whoever asks. Nothing in the daemon does. Since V4-379 [docs/library.md](../library.md) states the rule (the identity key signs handshakes and nothing else). Since V4-380 `mldsa_sign_ctx` and `mldsa_verify_ctx` are the functions for a program's own signatures, and neither kind of signature is accepted as the other. The owner's: whether the handshake's own signature takes a context, which changes the wire |
 | F893 | Info | What the library does not do for a linking program (plain exported names, CMake targets, no version macro, silent `RLIMIT_MEMLOCK` failure, etc.) is recorded in [docs/library.md](../library.md); symbol prefix, version number, and liboqs external-project packaging remain owner choices |
 | F897 | Low | `enroll-device` and `enroll-operator` print the key fingerprint and enforce `--expect-fp` since V4-380; still open (small): `authd_client keygen` does not print the fingerprint itself, so the owner runs `sha256sum` |
-| F910 | Med | Open in part: V4-385 added a secondary IPv6 `/48` aggregate bucket (`RATELIMIT_P48_ENTRIES=512`, 4× `per_min`/`burst`/`max_conns`) and a `--check-config` warning when `rate_global_per_sec * handshake_timeout_ms > max_slots`. Distributed IPv4/multi-`/48` floods remain the proxy's to meet, and evicting silent pre-ClientHello connections remains an owner design choice |
-| F911 | Med | Open in part: V4-385 added `ratelimit_refund_for()` capping refunds at `32` per handle per `10000` ms while preserving CGNAT refunds for other handles. Multi-handle abuse, ledger sizing above `max_slots`, and a configurable post-verify per-handle login rate remain owner choices |
+| F910 | Med | Open in part: V4-385/V4-389 added a secondary IPv6 `/48` aggregate bucket (`RATELIMIT_P48_ENTRIES=2048`, 4× `per_min`/`burst`/`max_conns`), an in-place two-pass swap-rehash (<= live SipHash calls), a `/48` table ceiling warning, and a `--check-config` warning counting `rate_global_per_sec`'s 1 s burst. Distributed IPv4/multi-`/48` floods remain the proxy's to meet, and evicting silent pre-ClientHello connections remains an owner design choice |
+| F911 | Med | Open in part: V4-385/V4-389 added `ratelimit_refund_for()` capping refunds at `32` per handle per `10000` ms in a 4-way set-associative 1024-slot table (evicting lowest-count way when a set fills) while preserving CGNAT refunds for other handles. Multi-handle abuse, ledger sizing above `max_slots`, and a configurable post-verify per-handle login rate remain owner choices |
 | F151 | Low | Lookups that overrun F135's time floor (10 µs since V4-85) are 2.5–5× more frequent for enrolled handles in a 20,000-device store; overruns are not hidden |
 | F152 | Info | ML-DSA verify time depends slightly on the public key (~40 ns in process; not distinguishable end to end); public-key data, not secret |
 | F288 | Low | On server-class shared hardware the pin's 10 µs time floor is below the lookup's 99th percentile |

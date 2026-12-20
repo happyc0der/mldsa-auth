@@ -184,6 +184,14 @@ static void refill_steps(uint64_t *tokens_milli, uint64_t *last_ms, uint64_t now
     if (steps == 0u) {
         return;                       /* keep last_ms: the part of a step is not lost */
     }
+    const uint64_t need = (cap_milli > *tokens_milli)
+                              ? (cap_milli - *tokens_milli + step_tok - 1u) / step_tok
+                              : 0u;
+    if (steps >= need) {
+        *tokens_milli = cap_milli;
+        *last_ms = now_ms;
+        return;
+    }
     *tokens_milli += steps * step_tok;
     if (*tokens_milli > cap_milli) {
         *tokens_milli = cap_milli;
@@ -276,84 +284,127 @@ static int reclaimable_p48(const ratelimit_t *r, const ratelimit_p48_entry_t *e,
     return tmp.tokens_milli >= (uint64_t)r->p48_burst * 1000u;
 }
 
-/* Backward-shift deletion preserves open-addressing probe chains while letting
- * expired entries return to key_len == 0 (B-08). Repeats forward passes until
- * nothing shifts so even a 100%-full table with earlier first_rec overwrites
- * keeps every live entry reachable (terminates because every move strictly
- * reduces the moved entry's probe distance). */
-static void erase_at(ratelimit_t *r, size_t hole)
-{
-    const size_t n = r->n_entries;
-    memset(&r->e[hole], 0, sizeof r->e[hole]);
-    size_t cur = hole;
-    for (;;) {
-        int moved = 0;
-        for (size_t step = 1; step < n; step++) {
-            const size_t next = (cur + step) % n;
-            if (r->e[next].key_len == 0u) {
-                break;
-            }
-            const size_t want = bucket_of(r, r->e[next].key, r->e[next].key_len);
-            const size_t d_want_cur = (cur + n - want) % n;
-            const size_t d_want_next = (next + n - want) % n;
-            if (d_want_cur < d_want_next) {
-                r->e[cur] = r->e[next];
-                memset(&r->e[next], 0, sizeof r->e[next]);
-                cur = next;
-                moved = 1;
-                break;
-            }
-        }
-        if (!moved) {
-            break;
-        }
-    }
-}
-
-static void erase_p48_at(ratelimit_t *r, size_t hole)
-{
-    const size_t n = (size_t)RATELIMIT_P48_ENTRIES;
-    memset(&r->p48[hole], 0, sizeof r->p48[hole]);
-    size_t cur = hole;
-    for (;;) {
-        int moved = 0;
-        for (size_t step = 1; step < n; step++) {
-            const size_t next = (cur + step) % n;
-            if (!r->p48[next].used) {
-                break;
-            }
-            const size_t want = bucket_of_n(r, r->p48[next].key, 6u, n);
-            const size_t d_want_cur = (cur + n - want) % n;
-            const size_t d_want_next = (next + n - want) % n;
-            if (d_want_cur < d_want_next) {
-                r->p48[cur] = r->p48[next];
-                memset(&r->p48[next], 0, sizeof r->p48[next]);
-                cur = next;
-                moved = 1;
-                break;
-            }
-        }
-        if (!moved) {
-            break;
-        }
-    }
-}
-
+/* In-place two-pass swap-rehash (AUTHD-F1, B-08): <= live SipHash calls,
+ * 0 hashes when nothing expired, O(1) stack.
+ * Pass 1 clears every reclaimable entry and marks survivors pending. If no
+ * entry was cleared, survivors are unmarked and pass 2 is skipped.
+ * Pass 2 places each pending entry at its earliest free/pending probe slot,
+ * swapping displaced pending entries so linear-probing invariants hold even
+ * after arbitrary prior first_rec overwrites. */
 void ratelimit_sweep(ratelimit_t *r, uint64_t now_ms)
 {
     if (r == NULL) {
         return;
     }
-    if (r->e != NULL) {
-        for (size_t i = 0; i < r->n_entries; i++) {
-            while (r->e[i].key_len != 0u && reclaimable(r, &r->e[i], now_ms)) {
-                erase_at(r, i);
+    if (r->e != NULL && r->n_entries > 0u) {
+        const size_t n = r->n_entries;
+        size_t cleared = 0u;
+        size_t live = 0u;
+        for (size_t i = 0; i < n; i++) {
+            r->e[i].sweep_pending = 0u;
+            if (r->e[i].key_len == 0u) {
+                continue;
+            }
+            if (reclaimable(r, &r->e[i], now_ms)) {
+                memset(&r->e[i], 0, sizeof r->e[i]);
+                cleared++;
+            } else {
+                r->e[i].sweep_pending = 1u;
+                live++;
+            }
+        }
+        if (cleared == 0u || live == 0u) {
+            if (cleared == 0u) {
+                for (size_t i = 0; i < n; i++) {
+                    r->e[i].sweep_pending = 0u;
+                }
+            }
+        } else {
+            for (size_t i = 0; i < n; i++) {
+                while (r->e[i].key_len != 0u && r->e[i].sweep_pending) {
+                    ratelimit_entry_t cur = r->e[i];
+                    memset(&r->e[i], 0, sizeof r->e[i]);
+                    cur.sweep_pending = 0u;
+                    for (;;) {
+                        const size_t b = bucket_of(r, cur.key, cur.key_len);
+                        int done = 0;
+                        for (size_t step = 0; step < n; step++) {
+                            const size_t j = (b + step) % n;
+                            if (r->e[j].key_len == 0u) {
+                                r->e[j] = cur;
+                                done = 1;
+                                break;
+                            }
+                            if (r->e[j].sweep_pending) {
+                                ratelimit_entry_t next = r->e[j];
+                                r->e[j] = cur;
+                                cur = next;
+                                cur.sweep_pending = 0u;
+                                break;
+                            }
+                        }
+                        if (done) {
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
-    for (size_t i = 0; i < (size_t)RATELIMIT_P48_ENTRIES; i++) {
-        while (r->p48[i].used && reclaimable_p48(r, &r->p48[i], now_ms)) {
-            erase_p48_at(r, i);
+    {
+        const size_t n = (size_t)RATELIMIT_P48_ENTRIES;
+        size_t cleared = 0u;
+        size_t live = 0u;
+        for (size_t i = 0; i < n; i++) {
+            if (r->p48[i].used == 0u) {
+                continue;
+            }
+            if (reclaimable_p48(r, &r->p48[i], now_ms)) {
+                memset(&r->p48[i], 0, sizeof r->p48[i]);
+                cleared++;
+            } else {
+                r->p48[i].used = 2u; /* pending re-placement */
+                live++;
+            }
+        }
+        if (cleared == 0u || live == 0u) {
+            if (cleared == 0u) {
+                for (size_t i = 0; i < n; i++) {
+                    if (r->p48[i].used == 2u) {
+                        r->p48[i].used = 1u;
+                    }
+                }
+            }
+        } else {
+            for (size_t i = 0; i < n; i++) {
+                while (r->p48[i].used == 2u) {
+                    ratelimit_p48_entry_t cur = r->p48[i];
+                    memset(&r->p48[i], 0, sizeof r->p48[i]);
+                    cur.used = 1u;
+                    for (;;) {
+                        const size_t b = bucket_of_n(r, cur.key, 6u, n);
+                        int done = 0;
+                        for (size_t step = 0; step < n; step++) {
+                            const size_t j = (b + step) % n;
+                            if (r->p48[j].used == 0u) {
+                                r->p48[j] = cur;
+                                done = 1;
+                                break;
+                            }
+                            if (r->p48[j].used == 2u) {
+                                ratelimit_p48_entry_t next = r->p48[j];
+                                r->p48[j] = cur;
+                                cur = next;
+                                cur.used = 1u;
+                                break;
+                            }
+                        }
+                        if (done) {
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
     r->last_sweep_ms = now_ms;
@@ -375,7 +426,8 @@ static size_t find_p48_idx(const ratelimit_t *r, const uint8_t key[6])
     return n;
 }
 
-static ratelimit_p48_entry_t *find_or_add_p48(ratelimit_t *r, const uint8_t key[6], uint64_t now_ms)
+static int probe_p48(const ratelimit_t *r, const uint8_t key[6], uint64_t now_ms,
+                     int *is_new, size_t *out_idx)
 {
     const size_t n = (size_t)RATELIMIT_P48_ENTRIES;
     const size_t b = bucket_of_n(r, key, 6u, n);
@@ -383,13 +435,15 @@ static ratelimit_p48_entry_t *find_or_add_p48(ratelimit_t *r, const uint8_t key[
     size_t first_free = n;
     for (size_t step = 0; step < n; step++) {
         const size_t i = (b + step) % n;
-        ratelimit_p48_entry_t *e = &r->p48[i];
+        const ratelimit_p48_entry_t *e = &r->p48[i];
         if (!e->used) {
             first_free = i;
             break;
         }
         if (memcmp(e->key, key, 6u) == 0) {
-            return e;
+            *is_new = 0;
+            *out_idx = i;
+            return 1;
         }
         if (first_rec == n && reclaimable_p48(r, e, now_ms)) {
             first_rec = i;
@@ -397,15 +451,11 @@ static ratelimit_p48_entry_t *find_or_add_p48(ratelimit_t *r, const uint8_t key[
     }
     const size_t target = (first_rec != n) ? first_rec : first_free;
     if (target == n) {
-        return NULL;
+        return 0;
     }
-    ratelimit_p48_entry_t *c = &r->p48[target];
-    memset(c, 0, sizeof *c);
-    memcpy(c->key, key, 6u);
-    c->used = 1u;
-    c->tokens_milli = (uint64_t)r->p48_burst * 1000u;
-    c->last_ms = now_ms;
-    return c;
+    *is_new = 1;
+    *out_idx = target;
+    return 1;
 }
 
 /* Finds `key`, or r->n_entries (which is also the answer with no table). Probing stops at the first genuinely free
@@ -431,15 +481,14 @@ static size_t find_idx(const ratelimit_t *r, const uint8_t *key, size_t key_len)
     return r->n_entries;
 }
 
-/* Finds `key` or makes room for it in a single pass with one bucket_of() call
- * (B-08). Long probe chains trigger a throttled backward-shift sweep once the
- * search finishes, returning expired entries to key_len == 0 without risking
- * duplicate inserts. NULL means the table is full of live entries. */
-static ratelimit_entry_t *find_or_add(ratelimit_t *r, const uint8_t *key, size_t key_len,
-                                      uint64_t now_ms)
+/* Probes for `key` or selects an insert/reclaim slot without inserting yet
+ * (AUTHD-F2, B-08). Long probe chains trigger a throttled O(n) sweep once
+ * the search finishes, returning expired entries to key_len == 0. */
+static int probe_entry(ratelimit_t *r, const uint8_t *key, size_t key_len,
+                       uint64_t now_ms, int *is_new, size_t *out_idx)
 {
     if (r->n_entries == 0u) {
-        return NULL;
+        return 0;
     }
     const size_t b = bucket_of(r, key, key_len);
     size_t first_rec = r->n_entries;
@@ -447,14 +496,16 @@ static ratelimit_entry_t *find_or_add(ratelimit_t *r, const uint8_t *key, size_t
     size_t walked = 0u;
     for (size_t n = 0; n < r->n_entries; n++) {
         const size_t i = (b + n) % r->n_entries;
-        ratelimit_entry_t *c = &r->e[i];
+        const ratelimit_entry_t *c = &r->e[i];
         if (c->key_len == 0u) {
             first_free = i;
             break;
         }
         walked++;
         if (same_key(c, key, key_len)) {
-            return c;
+            *is_new = 0;
+            *out_idx = i;
+            return 1;
         }
         if (first_rec == r->n_entries && reclaimable(r, c, now_ms)) {
             first_rec = i;
@@ -476,15 +527,11 @@ static ratelimit_entry_t *find_or_add(ratelimit_t *r, const uint8_t *key, size_t
         }
     }
     if (target == r->n_entries) {
-        return NULL;
+        return 0;
     }
-    ratelimit_entry_t *c = &r->e[target];
-    memset(c, 0, sizeof *c);
-    memcpy(c->key, key, key_len);
-    c->key_len = key_len;
-    c->tokens_milli = (uint64_t)r->burst * 1000u;   /* a new address starts full */
-    c->last_ms = now_ms;
-    return c;
+    *is_new = 1;
+    *out_idx = target;
+    return 1;
 }
 
 /* --------------------------------------------------------------- the gate */
@@ -504,8 +551,9 @@ ratelimit_verdict_t ratelimit_admit(ratelimit_t *r, const authd_addr_t *addr, ui
         return RATELIMIT_DENY_NO_ADDR;
     }
 
-    ratelimit_entry_t *e = find_or_add(r, key, key_len, now_ms);
-    if (e == NULL) {
+    int e_new = 0;
+    size_t e_idx = 0u;
+    if (!probe_entry(r, key, key_len, now_ms, &e_new, &e_idx)) {
         r->denied_table++;
         return RATELIMIT_DENY_TABLE;
     }
@@ -513,32 +561,40 @@ ratelimit_verdict_t ratelimit_admit(ratelimit_t *r, const authd_addr_t *addr, ui
     /* 1. concurrency, first because it is about a resource already held and
      *    because a connection refused for it has not attempted a handshake and
      *    should not be charged a token for one. */
-    if (e->conns >= r->max_conns) {
-        r->denied_conns++;
-        return RATELIMIT_DENY_CONNS;
-    }
-    /* 2. this address's bucket */
-    refill_addr(r, e, now_ms);
-    if (e->tokens_milli < 1000u) {
-        r->denied_addr++;
-        return RATELIMIT_DENY_ADDR;
-    }
-    /* 2b. secondary IPv6 /48 aggregate cap and bucket (B-01 / F910) */
-    ratelimit_p48_entry_t *e48 = NULL;
-    if (addr->family == 6u && key_len == 8u) {
-        e48 = find_or_add_p48(r, key, now_ms);
-        if (e48 == NULL) {
-            r->denied_table++;
-            return RATELIMIT_DENY_TABLE;
-        }
-        if (e48->conns >= r->p48_max_conns) {
+    if (!e_new) {
+        ratelimit_entry_t *e = &r->e[e_idx];
+        if (e->conns >= r->max_conns) {
             r->denied_conns++;
             return RATELIMIT_DENY_CONNS;
         }
-        refill_p48(r, e48, now_ms);
-        if (e48->tokens_milli < 1000u) {
+        /* 2. this address's bucket */
+        refill_addr(r, e, now_ms);
+        if (e->tokens_milli < 1000u) {
             r->denied_addr++;
             return RATELIMIT_DENY_ADDR;
+        }
+    }
+    /* 2b. secondary IPv6 /48 aggregate cap and bucket (B-01 / F910) */
+    int use_p48 = 0;
+    int p_new = 0;
+    size_t p_idx = 0u;
+    if (addr->family == 6u && key_len == 8u) {
+        use_p48 = 1;
+        if (!probe_p48(r, key, now_ms, &p_new, &p_idx)) {
+            r->denied_table++;
+            return RATELIMIT_DENY_TABLE;
+        }
+        if (!p_new) {
+            ratelimit_p48_entry_t *e48 = &r->p48[p_idx];
+            if (e48->conns >= r->p48_max_conns) {
+                r->denied_conns++;
+                return RATELIMIT_DENY_CONNS;
+            }
+            refill_p48(r, e48, now_ms);
+            if (e48->tokens_milli < 1000u) {
+                r->denied_addr++;
+                return RATELIMIT_DENY_ADDR;
+            }
         }
     }
     /* 3. the whole-daemon bucket, which is what bounds the damage when the
@@ -549,12 +605,27 @@ ratelimit_verdict_t ratelimit_admit(ratelimit_t *r, const authd_addr_t *addr, ui
         return RATELIMIT_DENY_GLOBAL;
     }
 
-    /* Nothing above this line changed anything, so every DENY is free of side
-     * effects and this is the single commit point. */
+    /* Single commit point: new entries are only inserted on RATELIMIT_ALLOW. */
+    ratelimit_entry_t *e = &r->e[e_idx];
+    if (e_new) {
+        memset(e, 0, sizeof *e);
+        memcpy(e->key, key, key_len);
+        e->key_len = key_len;
+        e->tokens_milli = (uint64_t)r->burst * 1000u;   /* a new address starts full */
+        e->last_ms = now_ms;
+    }
     e->tokens_milli -= 1000u;
     r->global_tokens_milli -= 1000u;
     e->conns++;
-    if (e48 != NULL) {
+    if (use_p48) {
+        ratelimit_p48_entry_t *e48 = &r->p48[p_idx];
+        if (p_new) {
+            memset(e48, 0, sizeof *e48);
+            memcpy(e48->key, key, 6u);
+            e48->used = 1u;
+            e48->tokens_milli = (uint64_t)r->p48_burst * 1000u;
+            e48->last_ms = now_ms;
+        }
         e48->tokens_milli -= 1000u;
         e48->conns++;
     }
@@ -627,44 +698,61 @@ void ratelimit_refund_for(ratelimit_t *r, const authd_addr_t *addr,
     }
     uint8_t tag[crypto_shorthash_BYTES];
     crypto_shorthash(tag, handle, handle_len, r->hash_key);
-    size_t match = (size_t)RATELIMIT_HANDLE_REFUND_SLOTS;
-    size_t free_slot = (size_t)RATELIMIT_HANDLE_REFUND_SLOTS;
-    for (size_t i = 0; i < (size_t)RATELIMIT_HANDLE_REFUND_SLOTS; i++) {
-        ratelimit_handle_refund_t *hr = &r->handle_refunds[i];
+    uint64_t set_hash = 0u;
+    for (size_t i = 0; i < sizeof tag; i++) {
+        set_hash = (set_hash << 8) | (uint64_t)tag[i];
+    }
+    const size_t base = (size_t)(set_hash % (uint64_t)RATELIMIT_HANDLE_REFUND_SETS) *
+                        (size_t)RATELIMIT_HANDLE_REFUND_WAYS;
+    size_t match = (size_t)RATELIMIT_HANDLE_REFUND_WAYS;
+    size_t free_way = (size_t)RATELIMIT_HANDLE_REFUND_WAYS;
+    size_t min_way = 0u;
+    for (size_t w = 0; w < (size_t)RATELIMIT_HANDLE_REFUND_WAYS; w++) {
+        ratelimit_handle_refund_t *hr = &r->handle_refunds[base + w];
         if (!hr->used) {
-            if (free_slot == (size_t)RATELIMIT_HANDLE_REFUND_SLOTS) {
-                free_slot = i;
+            if (free_way == (size_t)RATELIMIT_HANDLE_REFUND_WAYS) {
+                free_way = w;
             }
             continue;
         }
         if (memcmp(hr->tag, tag, sizeof hr->tag) == 0) {
-            match = i;
+            match = w;
             break;
         }
         const int expired = (now_ms < hr->window_start_ms ||
                              now_ms - hr->window_start_ms >= (uint64_t)RATELIMIT_HANDLE_REFUND_WINDOW_MS);
-        if (expired && free_slot == (size_t)RATELIMIT_HANDLE_REFUND_SLOTS) {
-            free_slot = i;
+        if (expired && free_way == (size_t)RATELIMIT_HANDLE_REFUND_WAYS) {
+            free_way = w;
+        }
+        ratelimit_handle_refund_t *mw = &r->handle_refunds[base + min_way];
+        if (!mw->used || hr->count < mw->count ||
+            (hr->count == mw->count && hr->window_start_ms < mw->window_start_ms)) {
+            min_way = w;
         }
     }
     ratelimit_handle_refund_t *slot = NULL;
-    if (match != (size_t)RATELIMIT_HANDLE_REFUND_SLOTS) {
-        slot = &r->handle_refunds[match];
+    if (match != (size_t)RATELIMIT_HANDLE_REFUND_WAYS) {
+        slot = &r->handle_refunds[base + match];
         const int expired = (now_ms < slot->window_start_ms ||
                              now_ms - slot->window_start_ms >= (uint64_t)RATELIMIT_HANDLE_REFUND_WINDOW_MS);
         if (expired) {
             slot->window_start_ms = now_ms;
             slot->count = 0u;
         }
-    } else if (free_slot != (size_t)RATELIMIT_HANDLE_REFUND_SLOTS) {
-        slot = &r->handle_refunds[free_slot];
+    } else if (free_way != (size_t)RATELIMIT_HANDLE_REFUND_WAYS) {
+        slot = &r->handle_refunds[base + free_way];
         memcpy(slot->tag, tag, sizeof slot->tag);
         slot->window_start_ms = now_ms;
         slot->count = 0u;
         slot->used = 1u;
     } else {
-        r->refund_capped++;
-        return;
+        /* Evict the lowest-count (tie-break oldest) way so high-count abusive
+         * handles stay capped while low-count handles behind CGNAT keep F81. */
+        slot = &r->handle_refunds[base + min_way];
+        memcpy(slot->tag, tag, sizeof slot->tag);
+        slot->window_start_ms = now_ms;
+        slot->count = 0u;
+        slot->used = 1u;
     }
     if (slot->count >= RATELIMIT_HANDLE_REFUND_MAX) {
         r->refund_capped++;

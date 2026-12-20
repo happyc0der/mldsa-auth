@@ -2609,7 +2609,7 @@ fi
 scan_sanitizer_logs() {
     # ARH-02: scan logs recursively under $TMP so child legs writing into
     # subdirectories and lines 2615..end are covered too.
-    _san_hit=$(find "$TMP" -type f \( -name '*.log' -o -name '*.err' \) \
+    _san_hit=$(find "$TMP" -type f \( -name '*.log' -o -name '*.err' -o -name '*.out' -o -name '*.txt' \) \
         -exec grep -lE 'runtime error:|ERROR: AddressSanitizer|ERROR: LeakSanitizer' {} + 2>/dev/null | head -n 1)
     if [ -n "$_san_hit" ]; then
         fail "a sanitizer report is in $_san_hit"

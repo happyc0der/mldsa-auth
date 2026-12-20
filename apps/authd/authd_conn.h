@@ -185,7 +185,7 @@ typedef struct {
     uint32_t rotate_window_ms;
     uint64_t (*rotate_clock_ms)(void);
 
-    /* observable counters (tests and operators) */
+    /* counters for tests (selected totals logged on shutdown in authd_main.c) */
     uint64_t logins_issued;
     uint64_t rotations;
     uint64_t recoveries_issued;
@@ -207,11 +207,14 @@ typedef struct {
     uint64_t swept_tokens;
     uint64_t swept_codes;
     uint64_t swept_tickets;
-    /* B-07 / F913: per-event WARN log throttle timestamps. */
+    /* B-07 / F913: per-event WARN log throttle timestamps. DENY_TABLE (503)
+     * uses its own window so peer-driven DENY_ADDR floods cannot mask it. */
     int      log_no_addr_seen;
     uint64_t log_no_addr_ms;
     int      log_rate_seen;
     uint64_t log_rate_ms;
+    int      log_table_seen;
+    uint64_t log_table_ms;
     int      log_ledger_seen;
     uint64_t log_ledger_ms;
 } authd_app_t;

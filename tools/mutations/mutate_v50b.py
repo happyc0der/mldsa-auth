@@ -105,8 +105,8 @@ M = {
 
  # J9 -- admission stops being atomic: the connection is counted before the
  # token check, so a refused connection leaves a phantom behind it.
- "J9": (RL, [("    if (e->conns >= r->max_conns) {\n        r->denied_conns++;\n        return RATELIMIT_DENY_CONNS;\n    }",
-              "    if (e->conns >= r->max_conns) {\n        e->conns++; /* MUTATION J9: a refusal counts a connection */\n        r->denied_conns++;\n        return RATELIMIT_DENY_CONNS;\n    }")]),
+ "J9": (RL, [("        if (e->conns >= r->max_conns) {\n            r->denied_conns++;\n            return RATELIMIT_DENY_CONNS;\n        }",
+              "        if (e->conns >= r->max_conns) {\n            e->conns++; /* MUTATION J9: a refusal counts a connection */\n            r->denied_conns++;\n            return RATELIMIT_DENY_CONNS;\n        }")]),
 
  # J10 -- IPv6 is keyed on all 128 bits, so a single /64 holder rotates through
  # 2^64 addresses and meets the limiter exactly never.

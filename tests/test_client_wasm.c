@@ -16,9 +16,13 @@
  *     leaves no login code in the caller's buffer.
  * The protocol itself is client_core's and is tested by test_client_core.
  */
+#if !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <sodium.h>
 
@@ -165,7 +169,39 @@ int main(void)
                                        leg_next.ek, sizeof leg_next.ek, &leg_next.ek_len,
                                        leg_next.pub, sizeof leg_next.pub, &leg_next.pub_len) == CC_OK &&
             leg_next.ek_len > 0u && leg_next.pub_len > 0u,
-            "v384 F902: rotation seal succeeds for legacy passphrase that unlocks cur_ek"); }
+            "v384 F902: rotation seal succeeds for legacy passphrase that unlocks cur_ek");
+      /* S-08 / envelope_cost_ok: reject envelopes claiming excessive Argon2id cost
+       * BEFORE running the KDF (ops=10 / mem=1 GiB passes keyfile_parse_header
+       * bounds, so running KDF would take multiple seconds; pre-KDF reject is < 1 ms). */
+      uint8_t hi_ops[sizeof leg.ek], hi_mem[sizeof leg.ek];
+      memcpy(hi_ops, leg.ek, leg.ek_len);
+      memcpy(hi_mem, leg.ek, leg.ek_len);
+      /* Header OFF_OPSLIMIT=10 (BE32), OFF_MEMLIMIT=14 (BE64). */
+      hi_ops[10] = 0u; hi_ops[11] = 0u; hi_ops[12] = 0u; hi_ops[13] = 10u; /* > CC_KDF_OPS_BROWSER_MAX (4) */
+      memset(hi_mem + 14, 0, 8u);
+      hi_mem[18] = 0x40u; /* 1 GiB > CC_KDF_MEM_BROWSER_MAX (256 MiB) */
+      /* Also set hi_ops mem to 256 MiB so bypassing envelope_cost_ok runs ~10-pass 256 MiB KDF. */
+      memset(hi_ops + 14, 0, 8u);
+      hi_ops[18] = 0x10u;
+      struct timespec t0, t1;
+      (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+      const int rc_ops = ccw_seal_rotation_identity((const uint8_t *)"d1leg1", 6u, hi_ops, leg.ek_len,
+                                                    LEGACY_PASS, (uint32_t)strlen(LEGACY_PASS),
+                                                    leg_next.ek, sizeof leg_next.ek, &leg_next.ek_len,
+                                                    leg_next.pub, sizeof leg_next.pub, &leg_next.pub_len);
+      (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+      const int64_t ms_ops = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000 + (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000;
+      CHECK(rc_ops == CC_ERR_KEYFILE && leg_next.ek_len == 0u && ms_ops < 250,
+            "v389 cost: rotation seal rejects envelope with excessive opslimit before KDF");
+      (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+      const int rc_mem = ccw_seal_rotation_identity((const uint8_t *)"d1leg1", 6u, hi_mem, leg.ek_len,
+                                                    LEGACY_PASS, (uint32_t)strlen(LEGACY_PASS),
+                                                    leg_next.ek, sizeof leg_next.ek, &leg_next.ek_len,
+                                                    leg_next.pub, sizeof leg_next.pub, &leg_next.pub_len);
+      (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+      const int64_t ms_mem = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000 + (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000;
+      CHECK(rc_mem == CC_ERR_KEYFILE && leg_next.ek_len == 0u && ms_mem < 250,
+            "v389 cost: rotation seal rejects envelope with excessive memlimit before KDF"); }
 
     /* ---- the clock ---- */
     { ccw_t *h = ccw_new();

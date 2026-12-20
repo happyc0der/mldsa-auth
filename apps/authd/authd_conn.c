@@ -164,7 +164,12 @@ ev_action_t authd_conn_on_addr(void *user, authd_slot_t *slot)
     const ratelimit_verdict_t v = ratelimit_admit(app->rl, addr, app->now_ms);
     if (v != RATELIMIT_ALLOW) {
         app->refused_rate++;
-        if (warn_may_say(&app->log_rate_seen, &app->log_rate_ms, app->now_ms)) {
+        if (v == RATELIMIT_DENY_TABLE) {
+            if (warn_may_say(&app->log_table_seen, &app->log_table_ms, app->now_ms)) {
+                authd_log_slot_addr(AUTHD_LOG_WARN, "refused-rate-limited", slot->index,
+                                    addr, ratelimit_verdict_name(v));
+            }
+        } else if (warn_may_say(&app->log_rate_seen, &app->log_rate_ms, app->now_ms)) {
             authd_log_slot_addr(AUTHD_LOG_WARN, "refused-rate-limited", slot->index,
                                 addr, ratelimit_verdict_name(v));
         }

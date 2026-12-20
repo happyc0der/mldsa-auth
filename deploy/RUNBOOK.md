@@ -38,8 +38,10 @@ from a silence.
   user and unit the steps below assume. CI tests 2.10.2.
 - A **synchronized UTC clock** (`chrony` or `systemd-timesyncd`): verify
   `timedatectl status` reports `System clock synchronized: yes`. The daemon's
-  unit waits for `time-sync.target`, because login code, token, ticket, and
-  recovery lockout expiry timestamps all rely on the wall clock (spec §12).
+  unit orders after `time-sync.target`, because login code, token, ticket, and
+  recovery lockout expiry timestamps all rely on the wall clock (spec §12). On
+  stock Ubuntu, `time-sync.target` only waits for NTP sync if
+  `systemd-time-wait-sync.service` (or `chrony-wait.service`) is enabled.
 - **Host firewall**: expose only TCP 80/443 and SSH externally. Never expose
   TCP 9080 (site app), TCP 8443 (optional loopback tunnel listener), or TCP 2019
   (Caddy admin API, disabled in `deploy/Caddyfile.example`).
@@ -116,6 +118,10 @@ re-read until the tree that unpacked it is deleted.
 tools/audit/check_hardening.sh build-release --require
 tools/check_backend_symbols.sh build-release
 ```
+
+On x86_64 builds configured with `-DMLDSA_OQS_OPT_TARGET=generic`, pass
+`--expect c` to `tools/check_backend_symbols.sh build-release --expect c`
+(the default expects an optimized assembly backend).
 
 The first must end `OK: every discovered executable carries the full hardening
 set [Linux]`. On macOS it would pass on three properties out of five — RELRO
@@ -1231,7 +1237,7 @@ cd /opt/build/mldsa-auth
 git pull --ff-only
 cmake --build build-release -j"$(nproc)"
 tools/audit/check_hardening.sh build-release --require
-tools/check_backend_symbols.sh build-release
+tools/check_backend_symbols.sh build-release   # add --expect c for x86_64 generic builds
 sudo cmake --install build-release --prefix /usr/local --component mldsa-authd
 sudo diff -u /etc/systemd/system/mldsa-authd.service \
      /usr/local/share/mldsa-authd/mldsa-authd.service && echo "the unit is unchanged"
@@ -1264,19 +1270,22 @@ not made and the block says so; read what the check printed first (a
 `sudo` that could not run ends the same way, with its own message above).
 The new build is installed by then: the service goes on running the old
 one, and the next start, whenever it comes, will be the new build's. Mend
-the configuration, or put the old build back (below), before that. Note: verify the pulled commit passed CI and nightly before building. On a
-production host where downtime matters, you can also run
-`build-release/apps/authd/authd_admin --check-config --config /etc/mldsa-authd/authd.conf`
-(as `mldsa-authd` if readable, or via `systemd-run`) before overwriting
-`/usr/local/bin/*`. If a rollback crosses a SQLite `schema_version` increase,
-restore the `-before-upgrade.sqlite3` backup from the start of this step
-alongside the previous binaries, units, `authd.conf`, and `Caddyfile`.
-
-It checks
+the configuration, or put the old build back (below), before that. It checks
 less than the start does, as root and without the passphrase. It
 is run only while the service is active: the passphrase is a credential
 systemd holds for a running unit (step 6), and with the service down the
 check would report that file missing from a configuration that is right.
+
+Note: verify the pulled commit passed CI and nightly before building. On a
+production host where downtime matters, you can also run
+`sudo build-release/apps/authd/authd_admin --check-config --config /etc/mldsa-authd/authd.conf`
+while `mldsa-authd` is active (before overwriting `/usr/local/bin/*`; as root
+it checks syntax and paths only, not credential ownership or contents). If a
+rollback crosses a SQLite `schema_version` increase, stop `mldsa-authd`, remove
+any stale `/var/lib/mldsa-authd/store.sqlite3-wal` and
+`/var/lib/mldsa-authd/store.sqlite3-shm`, and restore the
+`-before-upgrade.sqlite3` backup from the start of this step alongside the
+previous binaries, units, `authd.conf`, and `Caddyfile`.
 
 If it does not start, the unit's `ExecStartPre` has run the new build's
 `--check-config` on your configuration, and the journal names what it
@@ -1297,6 +1306,7 @@ sudo install -m 0644 "$P/mldsa-authd-audit.timer" /etc/systemd/system/mldsa-auth
 sudo install -o mldsa-authd -g mldsa-authd -m 0600 "$P/authd.conf" /etc/mldsa-authd/authd.conf
 sudo install -m 0644 "$P/Caddyfile" /etc/caddy/Caddyfile
 sudo systemctl daemon-reload
+sudo systemctl reset-failed mldsa-authd
 sudo systemctl restart caddy
 sudo systemctl start mldsa-authd
 ```

@@ -88,7 +88,9 @@ fetch_verified() { # urls (space-separated, tried in order), destination, expect
     if [ ! -f "$out" ]; then
         echo "--- downloading $(basename "$out")"
         tmp=$(mktemp "$DEST/.fetch-XXXXXX")
-        trap 'rm -f "$tmp"' EXIT INT TERM
+        trap 'rm -f "$tmp"' EXIT
+        trap 'rm -f "$tmp"; exit 130' INT
+        trap 'rm -f "$tmp"; exit 143' TERM
         got_it=0
         for url in $urls; do
             # Bounded with retries (F274, DEPLOY-17): with no limit a source that

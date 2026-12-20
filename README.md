@@ -48,7 +48,7 @@ Mutual authentication and an encrypted session protocol in C11: **ML-DSA-65**
   The minimal `apps/` TCP demo is **not production-ready** (manual pinning,
   unencrypted demo keys, loopback-only server).
 - **Verified continuously.** Every push runs debug, ASan, and UBSan suites on
-  Linux and macOS, GCC and Clang Release hardening builds, WebAssembly + headless Chrome
+  Linux and macOS, GCC and Clang Release hardening builds, WebAssembly + headless Chromium
   end-to-end tests, 12 libFuzzer smoke targets, secret scanning, and two full
   Ubuntu systemd runbook rehearsals; nightly runs 1028 must-kill mutations,
   600 s libFuzzer campaigns on all 12 targets, and ProVerif proofs with

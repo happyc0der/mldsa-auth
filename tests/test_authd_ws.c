@@ -2372,11 +2372,122 @@ static void test_v385_warn_throttle(void)
           count_of(lb, "detail=ledger-full") == 2u,
           "v385 warn: server-hello-failed ledger-full throttles to 1/s while counting all 4 (B-07)");
 
+    /* AUTHD-F5: DENY_ADDR flood must not suppress DENY_TABLE (503) WARN log. */
+    {
+        ratelimit_t small_rl;
+        ratelimit_entry_t small_tab[1];
+        ratelimit_init(&small_rl, small_tab, 1u, 1u, 1u, 10000u, 8u, 7000u);
+        ratelimit_t *orig_rl = d.app.rl;
+        d.app.rl = &small_rl;
+        authd_slot_t s_a, s_b;
+        memset(&s_a, 0, sizeof s_a);
+        memset(&s_b, 0, sizeof s_b);
+        s_a.kind = s_b.kind = SLOT_KIND_PROTO;
+        s_a.index = 0u; s_b.index = 1u;
+        conn_io_reset(&s_a.io); conn_io_set_mode(&s_a.io, CONN_IO_MODE_WS);
+        conn_io_reset(&s_b.io); conn_io_set_mode(&s_b.io, CONN_IO_MODE_WS);
+        s_a.io.proxy.addr.family = 4u;
+        s_a.io.proxy.addr.addr[0] = 203u; s_a.io.proxy.addr.addr[3] = 41u;
+        s_b.io.proxy.addr.family = 4u;
+        s_b.io.proxy.addr.addr[0] = 203u; s_b.io.proxy.addr.addr[3] = 42u;
+        d.app.now_ms = 7000u;
+        CHECK(authd_conn_on_addr(&d.app, &s_a) == EV_ACTION_CONTINUE, "v389 warn: fill 1-entry table");
+        s_a.addr_admitted = 0;
+        const uint64_t tbl0 = count_of(lb, "limiter-table-full");
+        (void)authd_conn_on_addr(&d.app, &s_a); /* DENY_ADDR consumes log_rate_ms at 7000 */
+        (void)authd_conn_on_addr(&d.app, &s_b); /* DENY_TABLE must still log at 7000 */
+        (void)authd_conn_on_addr(&d.app, &s_b); /* second DENY_TABLE throttled within 1s */
+        fflush(lf);
+        CHECK(count_of(lb, "limiter-table-full") == tbl0 + 1u,
+              "v389 warn: DENY_ADDR flood does not mask DENY_TABLE 503 WARN and 503 throttles at 1/s");
+        d.app.rl = orig_rl;
+    }
+
     authd_log_init(stderr, AUTHD_LOG_ERROR);
     if (lf != NULL) { fclose(lf); }
     free(lb);
     mldsa_keypair_free(&kp);
     h_stop(&d);
+}
+
+/* V4-389 (AUTHD-F1, AUTHD-F2, AUTHD-F3): O(n) sweep at RATELIMIT_ENTRIES_MAX,
+ * zero side-effect inserts on DENY_GLOBAL, and 4-way set-associative refund cap. */
+static void test_v389_ratelimit_hardening(void)
+{
+    static ratelimit_t r;
+    static ratelimit_entry_t big[RATELIMIT_ENTRIES_MAX];
+    /* (a) 16,384 all-expired entries sweep cleanly without O(n^2) stall. */
+    ratelimit_init(&r, big, RATELIMIT_ENTRIES_MAX, 1000u, 1u, 10000u, 8u, 1000u);
+    for (size_t i = 0; i < RATELIMIT_ENTRIES_MAX; i++) {
+        authd_addr_t a;
+        memset(&a, 0, sizeof a);
+        a.family = 4u;
+        a.addr[0] = 10u;
+        a.addr[1] = (uint8_t)((i >> 8) & 0xffu);
+        a.addr[2] = (uint8_t)(i & 0xffu);
+        a.addr[3] = 1u;
+        if (ratelimit_admit(&r, &a, 1000u) == RATELIMIT_ALLOW) {
+            ratelimit_release(&r, &a);
+        }
+    }
+    ratelimit_sweep(&r, 1000u + ratelimit_hold_ms(1000u) + 1000u);
+    size_t used_after = 0u;
+    for (size_t i = 0; i < RATELIMIT_ENTRIES_MAX; i++) {
+        if (big[i].key_len != 0u) { used_after++; }
+    }
+    CHECK(used_after == 0u,
+          "v389 sweep: 16384 all-expired entries sweep cleanly to 0 occupied");
+
+    /* (b) DENY_GLOBAL leaves zero new entries in r->e and r->p48. */
+    static ratelimit_entry_t tiny[16];
+    ratelimit_init(&r, tiny, 16u, 5u, 10u, 1u, 8u, 100u);
+    authd_addr_t v6a, v6b;
+    memset(&v6a, 0, sizeof v6a);
+    memset(&v6b, 0, sizeof v6b);
+    v6a.family = 6u; v6a.addr[0] = 0x20u; v6a.addr[1] = 0x01u; v6a.addr[5] = 1u;
+    v6b.family = 6u; v6b.addr[0] = 0x20u; v6b.addr[1] = 0x01u; v6b.addr[5] = 2u;
+    CHECK(ratelimit_admit(&r, &v6a, 100u) == RATELIMIT_ALLOW &&
+          ratelimit_admit(&r, &v6b, 100u) == RATELIMIT_DENY_GLOBAL,
+          "v389 admit: second IPv6 /48 denied by global bucket (canary)");
+    CHECK(ratelimit_tokens_milli(&r, &v6b) == 0u,
+          "v389 admit: DENY_GLOBAL inserts no new address entry");
+    size_t p48_used = 0u;
+    for (size_t i = 0; i < RATELIMIT_P48_ENTRIES; i++) {
+        if (r.p48[i].used) { p48_used++; }
+    }
+    CHECK(p48_used == 1u,
+          "v389 admit: DENY_GLOBAL inserts no new IPv6 /48 entry");
+
+    /* (c) 4-way set-associative refund cap keeps abusive handle capped at 32
+     * while 300 distinct handles still receive refunds. */
+    ratelimit_init(&r, tiny, 16u, 1u, 40u, 10000u, 8u, 5000u);
+    authd_addr_t nat;
+    memset(&nat, 0, sizeof nat);
+    nat.family = 4u; nat.addr[0] = 198u; nat.addr[1] = 51u; nat.addr[2] = 100u; nat.addr[3] = 7u;
+    CHECK(ratelimit_admit(&r, &nat, 5000u) == RATELIMIT_ALLOW, "v389 hrefund: admit nat");
+    ratelimit_release(&r, &nat);
+    for (int i = 0; i < 300; i++) {
+        uint8_t h[8];
+        snprintf((char *)h, sizeof h, "u%06d", i);
+        ratelimit_refund_for(&r, &nat, h, strlen((char *)h), 5000u);
+    }
+    CHECK(r.refunded == 300u && r.refund_capped == 0u && ratelimit_tokens_milli(&r, &nat) == 40000u,
+          "v389 hrefund: 300 distinct handles are refunded without global 256-slot starvation");
+    /* Exhaust one abusive handle's 32 refunds. */
+    for (int i = 0; i < 35; i++) {
+        ratelimit_refund_for(&r, &nat, (const uint8_t *)"abusive", 7u, 5000u);
+    }
+    CHECK(r.refunded == 332u && r.refund_capped == 3u,
+          "v389 hrefund: single abusive handle caps at 32 refunds per window");
+    /* Flooding 1500 other handles (1 refund each) must not evict the capped abusive handle. */
+    for (int i = 0; i < 1500; i++) {
+        uint8_t h[12];
+        snprintf((char *)h, sizeof h, "flood%06d", i);
+        ratelimit_refund_for(&r, &nat, h, strlen((char *)h), 5000u);
+    }
+    ratelimit_refund_for(&r, &nat, (const uint8_t *)"abusive", 7u, 5000u);
+    CHECK(r.refund_capped == 4u,
+          "v389 hrefund: capped abusive handle stays capped after colliding handles evict lowest-count ways");
 }
 
 int main(void)
@@ -2403,6 +2514,7 @@ int main(void)
     test_login_over_ws();
     test_ratelimit();
     test_v385_warn_throttle();
+    test_v389_ratelimit_hardening();
     test_proxy_through_loop();
     test_proxy_uid_allowlist();
     test_listener_modes();

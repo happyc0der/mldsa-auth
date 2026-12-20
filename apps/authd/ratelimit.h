@@ -61,14 +61,22 @@
 #define RATELIMIT_ENTRIES_MAX 16384u
 /* Secondary IPv6 /48 aggregate bucket table (B-01 / F910): rotating /64s
  * inside a single /48 share this table at RATELIMIT_P48_MULT times the
- * per-address budget, so one /48 cannot bypass per-address limits. */
-#define RATELIMIT_P48_ENTRIES   512u
+ * per-address budget, so one /48 cannot bypass per-address limits. Sized at
+ * 2048 entries (covers the default F563 + max_slots bound of 1059 with ~2x
+ * headroom; authd_admin --check-config warns when a configured /48 demand
+ * exceeds this ceiling). */
+#define RATELIMIT_P48_ENTRIES  2048u
 #define RATELIMIT_P48_MULT        4u
 /* Per-handle refund cap (B-02 / F911): limits how many times one enrolled
  * device can reclaim its per-address token per window, stopping one key from
- * filling the replay ledger via unbounded F81 refunds. */
-#define RATELIMIT_HANDLE_REFUND_SLOTS      256u
-#define RATELIMIT_HANDLE_REFUND_MAX         32u
+ * filling the replay ledger via unbounded F81 refunds. Organized as 256 sets
+ * x 4 ways (1024 slots); when a set is full of unexpired handles, the
+ * lowest-count way is evicted so abusive high-count handles stay capped while
+ * other handles behind CGNAT continue receiving refunds. */
+#define RATELIMIT_HANDLE_REFUND_SETS        256u
+#define RATELIMIT_HANDLE_REFUND_WAYS          4u
+#define RATELIMIT_HANDLE_REFUND_SLOTS      (RATELIMIT_HANDLE_REFUND_SETS * RATELIMIT_HANDLE_REFUND_WAYS)
+#define RATELIMIT_HANDLE_REFUND_MAX          32u
 #define RATELIMIT_HANDLE_REFUND_WINDOW_MS 10000u
 
 /* Bounds for the operator-set values. The spec fixes no numbers (§17 lists
@@ -100,6 +108,7 @@ typedef struct {
     uint64_t tokens_milli;   /* 1000 milli-tokens = one admission */
     uint64_t last_ms;
     uint32_t conns;          /* connections currently open from this address */
+    uint8_t  sweep_pending;  /* internal scratch flag used only inside ratelimit_sweep() */
 } ratelimit_entry_t;
 
 typedef struct {
@@ -142,7 +151,7 @@ typedef struct {
     ratelimit_p48_entry_t     p48[RATELIMIT_P48_ENTRIES];
     ratelimit_handle_refund_t handle_refunds[RATELIMIT_HANDLE_REFUND_SLOTS];
 
-    /* observable, for the operator and for tests */
+    /* counters for tests (not logged in authd_main.c) */
     uint64_t admitted;
     uint64_t denied_conns;
     uint64_t denied_addr;
@@ -187,7 +196,10 @@ size_t ratelimit_entries_for(uint32_t per_min, uint32_t burst, uint32_t global_p
  *
  * On RATELIMIT_ALLOW a token has been taken from both buckets AND the
  * address's connection count has been incremented -- the caller owes exactly
- * one ratelimit_release(). On every DENY nothing has changed. */
+ * one ratelimit_release(). On every DENY no new table entry is committed and
+ * no token or connection count is changed (existing entries may have their
+ * token balance brought up to now_ms, and long probe chains may trigger an
+ * O(n) sweep of already-expired idle entries). */
 ratelimit_verdict_t ratelimit_admit(ratelimit_t *r, const authd_addr_t *addr, uint64_t now_ms);
 
 /* Gives back the connection counted by a previous ALLOW. Tokens are NOT
@@ -223,8 +235,9 @@ void ratelimit_refund(ratelimit_t *r, const authd_addr_t *addr, uint64_t now_ms)
 void ratelimit_refund_for(ratelimit_t *r, const authd_addr_t *addr,
                           const uint8_t *handle, size_t handle_len, uint64_t now_ms);
 
-/* Reclaims expired idle entries back to free slots using backward-shift
- * deletion so open-addressing probe chains stay short (B-08). */
+/* Reclaims expired idle entries back to free slots using an in-place
+ * two-pass swap-rehash (<= live SipHash calls, 0 when nothing expired, O(1)
+ * stack) so open-addressing probe chains stay intact (AUTHD-F1, B-08). */
 void ratelimit_sweep(ratelimit_t *r, uint64_t now_ms);
 
 /* Connections currently counted for `addr`. For tests and for the log. */

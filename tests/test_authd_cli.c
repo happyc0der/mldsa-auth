@@ -2673,14 +2673,20 @@ static void test_v380_admin(void)
         CHECK(warnings_as(&c, 4243, err, sizeof err) == 0,
               "v380 admin: control: nor does root's");
 
-        /* B-01 / F910: rate_global_per_sec * handshake_timeout_ms > max_slots warning. */
+        /* B-01 / F910: rate_global_per_sec (plus 1 s initial burst) * handshake_timeout_ms > max_slots warning. */
         c.proxy_protocol_v2 = 1;
         n = warnings_as(&c, 0, err, sizeof err);
-        CHECK(n == 1 && strstr(err, "F910") != NULL && strstr(err, "500") != NULL,
+        CHECK(n == 1 && strstr(err, "F910") != NULL && strstr(err, "550") != NULL,
               "v385 admin: --check-config warns when rate_global_per_sec * handshake_timeout_ms exceeds max_slots (F910)");
-        c.max_slots = 500u;
+        c.max_slots = 550u;
         CHECK(warnings_as(&c, 0, err, sizeof err) == 0,
               "v385 admin: control: max_slots >= rate_global_per_sec * handshake_timeout_ms clears F910 warning");
+        /* AUTHD-F2: IPv6 /48 table ceiling warning when p48 demand > RATELIMIT_P48_ENTRIES (2048). */
+        c.rate_global_per_sec = 500u;
+        c.max_slots = 256u;
+        n = warnings_as(&c, 0, err, sizeof err);
+        CHECK(n >= 1 && strstr(err, "/48 table holds") != NULL && strstr(err, "F910") != NULL,
+              "v389 admin: --check-config warns when IPv6 /48 demand exceeds RATELIMIT_P48_ENTRIES");
     }
 
     /* ---- F900: rewrap and a passphrase file with CR LF line ends ----- */

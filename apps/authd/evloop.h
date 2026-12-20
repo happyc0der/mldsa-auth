@@ -202,7 +202,7 @@ typedef struct {
     void *clock_ctx;
     uint64_t late_ms;                /* evloop_note_time(): a handler outlasted the iteration (F619) */
 
-    /* counters, for tests and for the operator */
+    /* counters for tests (selected totals logged on shutdown in authd_main.c) */
     uint64_t accepted;
     uint64_t refused_no_slot;
     uint64_t closed_deadline;

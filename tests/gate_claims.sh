@@ -114,7 +114,7 @@ esac
 # tool would otherwise run a smaller suite and stay green.
 CI="$REPO/.github/workflows/ci.yml"
 asserted() { grep -v '^[[:space:]]*#' "$1" | grep -cF -- "-N -R '^$2\$' | grep -q 'Total Tests: 1'"; }
-for t in backend_symbols site_node_handler; do
+for t in backend_symbols site_node_handler consumer_cxx; do
     if [ "$(asserted "$CI" "$t")" -ge 1 ]; then ok "REGISTERED: ci.yml asserts that $t is registered before the suite runs"
     else bad "REGISTERED: ci.yml does not assert that $t is registered (F364)"; fi
     sed "s|^\\([[:space:]]*\\)\\(ctest .*-N -R '^$t\\\$'\\)|\\1# \\2|" "$CI" > "$D/ci-off.yml"

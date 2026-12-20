@@ -1349,14 +1349,38 @@ int authd_cli_config_warnings_as(const authd_config_t *cfg, const char *prog, ui
                     (unsigned long long)held, (unsigned)RATELIMIT_ENTRIES_MAX);
             said++;
         }
-        /* B-01 / F910: silent upgrades admitted at rate_global_per_sec can fill
-         * max_slots before the global bucket binds when rate * timeout > max_slots. */
+        /* AUTHD-F2: IPv6 /48 aggregate table has a fixed ceiling of RATELIMIT_P48_ENTRIES. */
+        {
+            const uint32_t base_pm = (cfg->rate_per_min < 1u) ? 1u : cfg->rate_per_min;
+            const uint32_t base_bu = (cfg->rate_burst < 1u) ? 1u : cfg->rate_burst;
+            uint64_t p48_pm = (uint64_t)base_pm * (uint64_t)RATELIMIT_P48_MULT;
+            uint64_t p48_bu = (uint64_t)base_bu * (uint64_t)RATELIMIT_P48_MULT;
+            if (p48_pm > (uint64_t)RATELIMIT_PER_MIN_MAX) {
+                p48_pm = (uint64_t)RATELIMIT_PER_MIN_MAX;
+            }
+            if (p48_bu > (uint64_t)RATELIMIT_BURST_MAX) {
+                p48_bu = (uint64_t)RATELIMIT_BURST_MAX;
+            }
+            const uint64_t held48 = ratelimit_entries_wanted((uint32_t)p48_pm, (uint32_t)p48_bu,
+                                                           cfg->rate_global_per_sec, cfg->max_slots);
+            if (held48 > (uint64_t)RATELIMIT_P48_ENTRIES) {
+                fprintf(stderr,
+                        "%s: warning: IPv6 /48 aggregate demand can reach %llu entries and the /48 table "
+                        "holds %u: past that, new IPv6 /48 prefixes are refused limiter-table-full (503). "
+                        "Raise rate_per_min, or lower rate_global_per_sec, rate_burst, or max_slots (F910).\n",
+                        prog, (unsigned long long)held48, (unsigned)RATELIMIT_P48_ENTRIES);
+                said++;
+            }
+        }
+        /* B-01 / F910: silent upgrades admitted at rate_global_per_sec (plus its
+         * initial 1-second burst) can fill max_slots before the global bucket binds. */
         const uint64_t peak_slots =
+            (uint64_t)cfg->rate_global_per_sec +
             ((uint64_t)cfg->rate_global_per_sec * (uint64_t)cfg->handshake_timeout_ms + 999u) / 1000u;
         if (peak_slots > (uint64_t)cfg->max_slots) {
             fprintf(stderr,
-                    "%s: warning: rate_global_per_sec = %u over handshake_timeout_ms = %u can admit "
-                    "%llu concurrent connections, which exceeds max_slots = %u: silent upgrades from "
+                    "%s: warning: rate_global_per_sec = %u (with 1 s initial burst) over handshake_timeout_ms = %u "
+                    "can admit %llu concurrent connections, which exceeds max_slots = %u: silent upgrades from "
                     "many addresses can fill the pool before the global limit binds (F910).\n",
                     prog, cfg->rate_global_per_sec, cfg->handshake_timeout_ms,
                     (unsigned long long)peak_slots, cfg->max_slots);

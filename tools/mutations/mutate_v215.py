@@ -31,8 +31,8 @@ CN = "apps/authd/authd_conn.c"
 AC = "apps/authd/authd_cli.c"
 
 M = {
-    "RL1": [(RL, "    if (addr->family == 6u && key_len == 8u) {\n        e48 = find_or_add_p48(r, key, now_ms);\n",
-             "    if (0 && addr->family == 6u && key_len == 8u) { /* MUTATION RL1 */\n        e48 = find_or_add_p48(r, key, now_ms);\n")],
+    "RL1": [(RL, "    if (addr->family == 6u && key_len == 8u) {\n        use_p48 = 1;\n",
+             "    if (0 && addr->family == 6u && key_len == 8u) { /* MUTATION RL1 */\n        use_p48 = 1;\n")],
     "RL2": [(RL, "    if (slot->count >= RATELIMIT_HANDLE_REFUND_MAX) {\n",
              "    if (0 && slot->count >= RATELIMIT_HANDLE_REFUND_MAX) { /* MUTATION RL2 */\n")],
     "RL3": [(RL, "    if (walked >= 32u && sweep_due) {\n",
@@ -47,8 +47,8 @@ M = {
              "    if (0 && now_ms < *last_ms) { /* MUTATION CK1 */\n")],
     "WN1": [(CN, "        if (warn_may_say(&app->log_no_addr_seen, &app->log_no_addr_ms, app->now_ms)) {\n",
              "        if (1 || warn_may_say(&app->log_no_addr_seen, &app->log_no_addr_ms, app->now_ms)) { /* MUTATION WN1 */\n")],
-    "WN2": [(CN, "        if (warn_may_say(&app->log_rate_seen, &app->log_rate_ms, app->now_ms)) {\n",
-             "        if (1 || warn_may_say(&app->log_rate_seen, &app->log_rate_ms, app->now_ms)) { /* MUTATION WN2 */\n")],
+    "WN2": [(CN, "        } else if (warn_may_say(&app->log_rate_seen, &app->log_rate_ms, app->now_ms)) {\n",
+             "        } else if (1 || warn_may_say(&app->log_rate_seen, &app->log_rate_ms, app->now_ms)) { /* MUTATION WN2 */\n")],
     "WN3": [(CN, "            warn_may_say(&app->log_ledger_seen, &app->log_ledger_ms, app->now_ms)) {\n",
              "            1 || warn_may_say(&app->log_ledger_seen, &app->log_ledger_ms, app->now_ms)) { /* MUTATION WN3 */\n")],
     "AC1": [(AC, "        if (peak_slots > (uint64_t)cfg->max_slots) {\n",
