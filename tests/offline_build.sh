@@ -44,8 +44,16 @@ inc()  { docker exec "$NAME" sh -c "$1"; }
 
 # The image by digest, as tests/caddy_proxy.sh pins it (V4-290, F487).
 docker run -d --name "$NAME" ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55 sleep 7200 > /dev/null || fail "cannot start a container"
-inc "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y clang cmake git make file >/dev/null 2>&1" \
-  || fail "cannot install the toolchain"
+ok_apt=0
+for attempt in 1 2 3; do
+  if inc "apt-get -o Acquire::Retries=5 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -qq -y clang cmake git make file >/tmp/apt.log 2>&1"; then
+    ok_apt=1
+    break
+  fi
+  inc "tail -n 15 /tmp/apt.log 2>/dev/null" >&2 || true
+  [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
+done
+[ "$ok_apt" -eq 1 ] || fail "cannot install the toolchain after 3 attempts"
 inc "mkdir -p /src /cache"
 
 # The tree goes in as a TAR STREAM, not a bind mount, for two reasons: this

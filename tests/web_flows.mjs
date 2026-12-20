@@ -411,7 +411,7 @@ try {
     const cur = client.newIdentity(PASS);
     let rotRefused = false;
     try { client.rotateIdentity('wrong-passphrase-1', cur.handle, cur.envelope); }
-    catch (e) { rotRefused = e.statusName === 'keyfile'; }
+    catch (e) { rotRefused = e.statusName === 'key-envelope'; }
     const rotOk = client.rotateIdentity(PASS, cur.handle, cur.envelope);
     check(rotRefused && rotOk.handle === cur.handle && rotOk.envelope.length === cur.envelope.length,
           'v384 F902: rotateIdentity refuses a wrong passphrase and seals a replacement for a valid envelope'); }

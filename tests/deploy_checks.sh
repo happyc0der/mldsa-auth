@@ -43,8 +43,15 @@ cleanup() { docker rm -f "$NAME" > /dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 
 docker run -d --name "$NAME" "$IMAGE" sleep 900 > /dev/null
-inc "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y systemd > /dev/null" \
-    || fail "could not install systemd in the container"
+ok_apt=0
+for attempt in 1 2 3; do
+    if inc "apt-get -o Acquire::Retries=5 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -qq -y systemd > /dev/null"; then
+        ok_apt=1
+        break
+    fi
+    [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
+done
+[ "$ok_apt" -eq 1 ] || fail "could not install systemd in the container after 3 attempts"
 inc "mkdir -p /etc/systemd/system"
 # The unit names a binary, a user and a credential file. `systemd-analyze
 # verify` checks that they EXIST, and complaining that they do not would be a

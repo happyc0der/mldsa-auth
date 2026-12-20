@@ -5,77 +5,55 @@
 Mutual authentication and an encrypted session protocol in C11: **ML-DSA-65**
 (FIPS 204) identity signatures over a **hybrid X25519 + ML-KEM-768**
 (FIPS 203) key exchange, with **HKDF-SHA256** key derivation and a padded
-**ChaCha20-Poly1305** record layer. Ships with a reference TCP client and
-server, a deterministic test suite, libFuzzer targets, and measured
-benchmarks.
+**ChaCha20-Poly1305** record layer.
 
-The engineering specifications live here, beside the implementation they
-specify: [v1](docs/ml-dsa-auth-protocol-spec.md) (frozen) and
-[v2](docs/ml-dsa-auth-protocol-spec-v2.md) (current). Every design decision
-and its rationale is recorded in [docs/decisions.md](docs/decisions.md).
+## What is in this repository
 
-**Status: `v2.0.0` is current** for the protocol library and the demo. The
-deployment daemon (`apps/authd/`, `deploy/`) is newer than any release:
-deploy it from a commit of `main` whose CI and nightly passed (V4-302,
-F521). Every normative element of the v2
-specification is implemented and verified — hybrid X25519 + ML-KEM-768 key
-exchange, the v2 wire format and labels, the hybrid key schedule, the hybrid
-handshake, and padded records. The release tree was verified end to end rather
-than step by step: normal, ASan and UBSan suites (15/15 each, instrumentation
-and build-currency proven before each result), 56 mutations re-run across seven
-campaigns, the full fuzz corpus, clang-tidy, scan-build and `-Weverything`.
-What that verification does and does not establish is recorded in
-[docs/decisions.md](docs/decisions.md) under *V2-10*.
+- **`libmldsa_core` (`src/`)** — C11 protocol library over pinned liboqs and
+  libsodium (no custom cryptographic primitives). Covers wire framing, transcript
+  signing, hybrid key exchange, replay ledger, keystore, and padded AEAD records.
+- **`mldsa-authd` (`apps/authd/`, `deploy/`)** — production-oriented
+  authentication daemon, SQLite store with MAC-chained audit log, CLI tools
+  (`authd_client`, `authd_admin`), WebSocket + PROXY v2 listener, Argon2id key
+  envelopes, key rotation with dual-key proof, recovery codes, hardened systemd
+  unit, Caddy config, and an operator runbook rehearsed on fresh Ubuntu hosts in
+  CI.
+- **Browser client (`web/`)** — the same C client core compiled to WebAssembly
+  (Emscripten 6.0.9) with IndexedDB key storage, Web Locks rotation safety, and
+  no cryptography in JavaScript.
 
-Since `v2.0.0` the repository has grown a second artefact: **`mldsa-authd`**, a
-daemon that turns the protocol into a login system — a device authenticates
-with the post-quantum handshake and receives a single-use login code, which a
-site exchanges over a local Unix socket for an opaque session token. Devices can
-be enrolled, revoked, and **rotate their keys** while keeping their identity.
-It has its own specification ([docs/mldsa-authd-spec.md](docs/mldsa-authd-spec.md)),
-its own store, its own CLIs, and nothing in it changes a byte on the wire. Browsers reach it as a **WebSocket** behind a TLS
-proxy, which states the client's address in a PROXY v2 preamble the daemon
-rate-limits on. It is **installable but not deployed** — a distinction worth keeping.
-What exists and is proven: an `install()` target, probed link hardening gated
-on the install tree by `check_hardening.sh --require`, a systemd unit checked
-by systemd's own analysers rather than by review, an offline dependency cache
-that still enforces every pin (proven by a build with the network switched
-off), a daemon that warns when its locked-memory limit is too small to keep
-secrets off disk, and [deploy/RUNBOOK.md](deploy/RUNBOOK.md) — a numbered
-checklist from an empty VPS to a first login, which CI rehearses top to bottom
-on fresh Ubuntu hosts under systemd on every push. What does not exist is a
-running deployment: no production host has run that checklist, and until one
-does, the runbook is where the remaining risk lives. See
-*The authentication daemon* below for what works today and what does not.
+## Documentation & navigation
 
-Since `v2.0.0` the verification has been **automated** and the library has
-changed only where the daemon needed it (V4-12) and for two fixes (F149: the
-responder checks the X25519 key before signing; F250); there is no new version
-number for it. What was a one-off retrospective now runs on every push and every
-night (see *How this is verified*). That work carries its own `v3-step*` tags
-and deliberately **no version bump** — a new number would advertise a change
-to the code that does not exist.
+| Document | Purpose |
+|---|---|
+| [docs/ml-dsa-auth-protocol-spec-v2.md](docs/ml-dsa-auth-protocol-spec-v2.md) | Current protocol specification (v2; hybrid X25519 + ML-KEM-768) |
+| [docs/mldsa-authd-spec.md](docs/mldsa-authd-spec.md) | Daemon, local API, recovery, key-envelope, and deployment specification |
+| [deploy/RUNBOOK.md](deploy/RUNBOOK.md) | Step-by-step VPS deployment, backup, restore, upgrade, and rollback checklist |
+| [docs/library.md](docs/library.md) | Embedding `mldsa::core` in a C or C++ project |
+| [docs/review/CLAIMS.md](docs/review/CLAIMS.md) | Security requirements mapped to tests, mutations, fuzzers, and ProVerif proofs |
+| [docs/review/README.md](docs/review/README.md) | External review packet and open-item register |
+| [bench/results.md](bench/results.md) | Measured latency and throughput across Apple Silicon and x86_64 |
+| [docs/decisions.md](docs/decisions.md) | Engineering decision log and verification history |
 
-> **v1 is frozen at the [`v1.0.0`](https://github.com/happyc0der/mldsa-auth/releases/tag/v1.0.0)
-> tag and receives no patches — upgrade or fork.** v2 is a deliberate clean
-> break with no version negotiation, and it deletes v1's key-schedule, wire
-> and handshake code rather than maintaining two protocol tracks. v2 adds a
-> **hybrid X25519 + ML-KEM-768 key exchange** (so session confidentiality
-> becomes post-quantum, not just identity authentication) and **record
-> padding**. It is specified in
-> [docs/ml-dsa-auth-protocol-spec-v2.md](docs/ml-dsa-auth-protocol-spec-v2.md);
-> the reasoning for the break and the freeze is in
-> [docs/decisions.md](docs/decisions.md). `main` now speaks v2 only; a v2
-> peer and a v1 peer cannot interoperate, by design.
+## Scope & status
 
-> **The demo is not production-ready.** Its trust model is manual key pinning
-> with no CA or revocation, its reference server is loopback-only, its key
-> files are unencrypted, and the library is single-threaded by design. The
-> deployment daemon is a different thing -- revocation, encrypted keys, a
-> store, a proxy-facing listener -- with its own runbook
-> (`deploy/RUNBOOK.md`) and its own open questions (V4-302, F521). Read
-> [What this protects against](#what-this-protects-against-and-what-it-does-not)
-> before using any of it for anything real.
+- **v2 is current; v1 is frozen.** [v1](docs/ml-dsa-auth-protocol-spec.md) is
+  frozen at [`v1.0.0`](https://github.com/happyc0der/mldsa-auth/releases/tag/v1.0.0)
+  with no patches. `main` implements v2 only (no version negotiation; v1 and v2
+  peers do not interoperate).
+- **Daemon vs. demo.** `mldsa-authd` (`apps/authd/`, `deploy/`) provides
+  encrypted keys, revocation, key rotation, rate limiting, audit chaining, and
+  CI-rehearsed systemd deployment, though it has not yet run on a public
+  production VPS or undergone an independent third-party cryptographic audit.
+  The minimal `apps/` TCP demo is **not production-ready** (manual pinning,
+  unencrypted demo keys, loopback-only server).
+- **Verified continuously.** Every push runs debug, ASan, and UBSan suites on
+  Linux and macOS, GCC and Clang Release hardening builds, WebAssembly + headless Chrome
+  end-to-end tests, 12 libFuzzer smoke targets, secret scanning, and two full
+  Ubuntu systemd runbook rehearsals; nightly runs 1028 must-kill mutations,
+  600 s libFuzzer campaigns on all 12 targets, and ProVerif proofs with
+  negative controls. See [How this is verified](#how-this-is-verified) and
+  [What this protects against](#what-this-protects-against-and-what-it-does-not).
 
 ## Build
 
@@ -856,7 +834,7 @@ enforced by CI rather than by anyone remembering them:
 | Workflow | When | What it runs |
 |---|---|---|
 | [`ci.yml`](.github/workflows/ci.yml) | every push and PR | the whole test suite in debug/ASan/UBSan on Linux and macOS, a gcc build, fuzz smoke (60 s on each of twelve targets) and the repository secret scan, a real login through Caddy in Docker, and **the deployment runbook rehearsed top to bottom** on two fresh Ubuntu hosts with systemd (`rehearse`: every command block of `deploy/RUNBOOK.md` as written, a browser enrolling, logging in and recovering through Caddy to the daemon, a crash-and-restore drill) — ~6 min |
-| [`nightly.yml`](.github/workflows/nightly.yml) | 03:17 UTC, or on demand | all 185 committed campaigns against fresh ASan trees — 184 on Linux, and v35 on macOS because its mutations live in macOS-only code — behind a mutation-anchors gate, plus 600 s on each of twelve fuzz targets with crash artifacts kept — ~80 min |
+| [`nightly.yml`](.github/workflows/nightly.yml) | 03:17 UTC, or on demand | all 185 committed campaigns against fresh ASan trees — 184 on Linux, and v35 on macOS because its mutations live in macOS-only code (16 balanced Linux shards) — behind a mutation-anchors gate, plus 600 s on each of twelve fuzz targets with crash artifacts kept |
 | [`bench.yml`](.github/workflows/bench.yml) | on demand only | Release build, proof that an optimized backend is linked, and the benchmarks — numbers, so never in a gate |
 
 Every one of these gates has been shown to go **red** for the right reason by

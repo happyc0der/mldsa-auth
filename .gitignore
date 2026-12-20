@@ -24,3 +24,7 @@ formal/out/
 # directory. Under ctest that is the build tree; run by hand from here it
 # is this directory, and `git add -A` once committed one (V4-202).
 /authd-conn-??????/
+
+# Python bytecode caches
+__pycache__/
+*.pyc

@@ -2382,7 +2382,7 @@ grep -q '^info event=limiter-table count=1024$' "$TMP/authd.log" \
     || fail "the main daemon, at rate_per_min = 60, did not log a 1024-entry limiter table (F338 canary)"
 "$DAEMON" --config "$TMP/foreign.conf" --check-config > "$TMP/rt.out" 2>&1 \
     || fail "--check-config refuses the rate_per_min = 2 configuration: $(cat "$TMP/rt.out")"
-grep -q ' rate_table=9031 ' "$TMP/rt.out" && ! grep -q 'warning: rate_global_per_sec' "$TMP/rt.out" \
+grep -q ' rate_table=9031 ' "$TMP/rt.out" && ! grep -q 'can hold .* addresses at once' "$TMP/rt.out" \
     || fail "--check-config did not state rate_table=9031, without a warning, at rate_per_min = 2 (F338): $(cat "$TMP/rt.out")"
 sed -e 's/^rate_per_min = .*/rate_per_min = 1/' "$TMP/foreign.conf" > "$TMP/rtmax.conf"
 echo 'rate_global_per_sec = 10000' >> "$TMP/rtmax.conf"

@@ -44,56 +44,34 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/deps   # V4-85: pinned deps from the Actions cache
       - name: Every anchor matches exactly once, and every mutation is covered
         run: python3 tools/audit/check_mutation_anchors.py "$PWD"
 
-      # ...and every committed campaign is actually IN a matrix below. This is
-      # the defect that keeps recurring: v48b, v49a, v49b, v49c, v49d, v50a,
-      # v50c and v51 were each committed with their step and then ran nowhere
-      # until someone remembered a bring-up. The anchors tool cannot see it --
-      # an unwired campaign's anchors match perfectly -- and the per-push CI
-      # cannot either, because it derives its target list from CMake while
-      # this matrix is hand-maintained. So it is checked here, where the
-      # matrices are, rather than trusted to a habit that has failed seven
-      # times.
+      # Every committed Linux campaign must land in exactly one shard, and v35
+      # must remain wired into mutations-macos.
       - name: Every committed campaign runs in a matrix
         run: |
           wf=.github/workflows/nightly.yml
-          # The matrix entries, from the workflow's own campaign: lists.
-          wired=$(sed -n '/^ *campaign: \[/,/\]/p' "$wf" \
-                  | tr -d ' ' | tr ',' '\n' | tr -d '[]' \
-                  | sed 's/^campaign://' | grep -E '^v[0-9]+[a-z]*$' | sort -u)
-          have=$(ls tools/mutations/spec_*.txt | sed 's|.*/spec_||; s|\.txt$||' | sort -u)
-          missing=$(comm -23 <(echo "$have") <(echo "$wired"))
-          # The reverse is a defect too: a matrix naming a campaign that does
-          # not exist fails the job at run time, three hours in.
-          phantom=$(comm -13 <(echo "$have") <(echo "$wired"))
-          echo "committed: $(echo "$have" | wc -l | tr -d ' ')   wired: $(echo "$wired" | wc -l | tr -d ' ')"
-          if [ -n "$missing" ]; then
-            echo "::error::committed campaigns that run nowhere:$(echo $missing)"; exit 1
-          fi
-          if [ -n "$phantom" ]; then
-            echo "::error::matrix names campaigns that do not exist:$(echo $phantom)"; exit 1
-          fi
-          echo "every committed campaign is wired into a matrix"
+          python3 tools/nightly_shard.py --verify --count 16
+          python3 tools/nightly_shard.py --summary --count 16
+          grep -qE '^ *shard: \[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\]$' "$wf" || \
+            { echo "::error::nightly.yml shard list does not match --count 16"; exit 1; }
+          grep -qE '^ *campaign: \[v35\]$' "$wf" || \
+            { echo "::error::v35 is missing from mutations-macos"; exit 1; }
+          echo "every committed campaign is wired into a shard or mutations-macos"
 
   mutations:
-    name: mutations · ${{ matrix.campaign }}
+    name: mutations · shard ${{ matrix.shard }} (Linux ASan)
     runs-on: ubuntu-26.04
     needs: mutation-anchors
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        # One job per campaign; each is the mutation set of one v2/v3 step.
-        # v35 is NOT here and must not be: its mutations anchor inside
-        # bench_common.c's #if defined(__APPLE__) branch, so on Linux the
-        # anchors cannot match and the runner would abort. It runs in
-        # mutations-macos below -- which is the point, since U2 is a defect
-        # that only ever appeared on a macOS VM.
-        campaign: [v23, v24, v25, v26, v27, v28, v29, v33, v46, v47, v48a, v48b,
-                   v49a, v49b, v49c, v49d, v50a, v50b, v50c, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63, v64, v65, v66, v67, v68, v69, v70, v71, v72, v73, v74, v75, v76, v77, v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90, v91, v92, v93, v94, v95, v96, v97, v98, v99, v100, v101, v102, v103, v104, v105, v106, v107, v108, v109, v110, v111, v112, v113, v114, v115, v116, v117, v118, v119, v120, v121, v122, v123, v124, v125, v126, v127, v128, v129, v130, v131, v132, v133, v134, v135, v136, v137, v138, v139, v140, v141, v142, v143, v144, v145, v146, v147, v148, v149, v150, v151, v152, v153, v154, v155, v156, v157, v158, v159, v160, v161, v162, v163, v164, v165, v166, v167, v168, v169, v170, v171, v172, v173, v174, v175, v176, v177, v178, v179, v180, v181, v182, v183, v184, v185, v186, v187, v188, v189, v190, v191, v192, v193, v194, v195, v196, v197, v198, v199, v200, v201, v202, v203, v204, v205, v206, v207, v208, v209, v210, v211, v212, v213, v214, v215]
+        # 184 Linux campaigns balanced into 16 parallel shards (weighted by
+        # authd_e2e cost in tools/nightly_shard.py). v35 stays in
+        # mutations-macos below because its anchors are macOS-only.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/deps   # V4-85: pinned deps from the Actions cache
@@ -106,59 +84,69 @@ jobs:
           cmake --version | head -1
           grep -m1 'model name' /proc/cpuinfo || true
 
-      # V4-91: every mutation forces two full rebuilds of the project (the
-      # mutant, then the restore), and almost every object in them is
-      # unchanged. ccache serves those from a cache local to THIS job: it is
-      # never saved to or restored from the Actions cache, because the flags
-      # say -march=native and a hit from another machine of GitHub's mixed
-      # fleet could carry instructions this CPU lacks (V3-3). The runner's
-      # preflight bypasses ccache, so CLEAN and the determinism check are real
-      # compiles (tools/run_mutations_v2.sh).
-      # V4-378 (F877): through tools/ci_apt_install.sh, not `apt-get update`
-      # then `install`. The update exits 100 when ANY repository the image
-      # carries fails, and one this project never reads (packages.microsoft.com,
-      # answering 403) failed this step in nine campaign jobs over five nights.
+      # V4-91: job-local ccache speeds up repeated mutant/restore rebuilds
+      # without sharing -march=native objects across GitHub's mixed fleet.
+      # V4-378 (F877): install through tools/ci_apt_install.sh so unrelated
+      # third-party apt repositories cannot break the nightly.
       - name: Install ccache (job-local cache)
         run: |
           tools/ci_apt_install.sh ccache
           ccache --version | head -1
           echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
 
-      # The standing rule: campaigns run against a fresh ASan tree (several
-      # mutations are wipe/leak class, and LSan runs here). No cached tree: a
-      # -march=native tree cannot be shared across GitHub's mixed fleet (V3-3).
+      # One fresh ASan tree per shard; instrumentation is proven before any
+      # campaign runs, and run_mutations_v2.sh restores clean fingerprints
+      # after every campaign.
       - name: Fresh ASan tree, instrumentation proven
         run: |
           cmake -S . -B build-asan -DCMAKE_C_COMPILER=clang -DENABLE_ASAN=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache
-          cmake --build build-asan -j
+          cmake --build build-asan -j "$(nproc 2>/dev/null || echo 4)"
           tools/check_sanitizer_link.sh build-asan asan
           ccache --zero-stats > /dev/null
 
-      # The runner exits nonzero on any SURVIVED verdict, on mutation residue,
-      # or on a final fingerprint mismatch -- so the job is red without a wrapper.
-      - name: Run the campaign
+      - name: Run shard campaigns
         env:
-          # V4-92: one clean suite at the end of the campaign, not one per
-          # mutation; each restore is still proven by its fingerprint.
+          # V4-92: one clean suite at the end of each campaign; each restore is
+          # still proven by its fingerprint.
           MLDSA_CLEAN_SUITE: once
         run: |
-          tools/run_mutations_v2.sh "$PWD" "$RUNNER_TEMP/mut" \
-            "tools/mutations/mutate_${{ matrix.campaign }}.py" \
-            "tools/mutations/spec_${{ matrix.campaign }}.txt" build-asan 2>&1 | tee campaign.log
-          rc="${PIPESTATUS[0]}"
-          echo "--- ccache during the campaign (hits are unchanged objects):"
+          set -o pipefail
+          camps="$(python3 tools/nightly_shard.py --count 16 --shard "${{ matrix.shard }}")"
+          echo "shard ${{ matrix.shard }} campaigns: $camps"
+          mkdir -p "$RUNNER_TEMP/shard-logs"
+          failed=""
+          for camp in $camps; do
+            echo "::group::campaign $camp"
+            rc=0
+            tools/run_mutations_v2.sh "$PWD" "$RUNNER_TEMP/mut-$camp" \
+              "tools/mutations/mutate_${camp}.py" \
+              "tools/mutations/spec_${camp}.txt" build-asan 2>&1 | tee "$RUNNER_TEMP/shard-logs/${camp}.log" || rc=$?
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::campaign $camp failed (exit $rc)"
+              failed="$failed $camp"
+              if [ -n "$(git status --porcelain)" ]; then
+                echo "::error::working tree is dirty after $camp failed; stopping shard to avoid cascading snapshots"
+                break
+              fi
+            fi
+          done
+          echo "--- ccache during shard ${{ matrix.shard }}:"
           ccache --show-stats
-          exit "$rc"
+          if [ -n "$failed" ]; then
+            echo "::error::shard ${{ matrix.shard }} failed campaigns:$failed"
+            exit 1
+          fi
 
-      - name: Upload the campaign logs
+      - name: Upload the shard logs
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: mutations-${{ matrix.campaign }}
+          name: mutations-shard-${{ matrix.shard }}
           path: |
-            campaign.log
-            ${{ runner.temp }}/mut/mutation_v2-logs
+            ${{ runner.temp }}/shard-logs
+            ${{ runner.temp }}/mut-*/mutation_v2-logs
           retention-days: 30
 
   # V3-4 kept macOS out of the nightly (the Linux ASan tree is stricter, and
@@ -193,7 +181,7 @@ jobs:
         run: |
           cmake -S . -B build-asan -DCMAKE_C_COMPILER=clang -DENABLE_ASAN=ON \
             -DMLDSA_OQS_OPT_TARGET=generic
-          cmake --build build-asan -j
+          cmake --build build-asan -j "$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
           tools/check_sanitizer_link.sh build-asan asan
 
       - name: Run the campaign
@@ -223,7 +211,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/deps   # V4-85: pinned deps from the Actions cache
       - name: Build the ProVerif CLI from source
         run: |
           # opam's proverif package needs GTK (V4-2 S7); the CLI needs only
@@ -253,7 +240,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/deps   # V4-85: pinned deps from the Actions cache
       - name: Re-derive every size and diff it against the specification
         run: tools/audit/check_spec_constants.sh "$PWD"
 
@@ -281,7 +267,7 @@ jobs:
       - name: Fuzz tree
         run: |
           cmake -S . -B build-fuzz -DCMAKE_C_COMPILER=clang -DMLDSA_FUZZ=ON
-          cmake --build build-fuzz -j
+          cmake --build build-fuzz -j "$(nproc 2>/dev/null || echo 4)"
 
       - name: Standing rule 3 + fuzz-labelled tests
         # --no-tests=error (V4-290, F485): zero tests is not a pass.

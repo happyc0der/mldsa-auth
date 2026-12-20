@@ -145,7 +145,7 @@ the most important thing on this page.
 - tool `tools/check_sanitizer_link.sh` — the ASan or UBSan runtime is linked into every executable
 - ci `Release + install + hardening (Linux, ${{ matrix.cc }})` — runs `check_hardening.sh --require` on the installed tree
 - ci `${{ matrix.os }}·${{ matrix.cc }}·${{ matrix.config }}` — ASan and UBSan on Linux and macOS, instrumentation proven, then the whole suite
-- ci `mutations · ${{ matrix.campaign }}` — every campaign on a fresh, proven ASan tree
+- ci `mutations · shard ${{ matrix.shard }} (Linux ASan)` — every campaign on a fresh, proven ASan tree
 - check `authd_e2e` "PASS: E2E: no sanitizer report in any daemon or client log"
 - tool `tests/check_build_flags.cmake` — the CTest `build_flags`: every project translation unit in `compile_commands.json` is told `-Wall -Wextra -Werror -fstack-protector-strong`, and `-D_FORTIFY_SOURCE=` at the configured level (3 where the compiler supports it, else 2; V4-290) exactly outside the sanitizer and fuzz trees; every vendored liboqs and SQLite unit is told `-fstack-protector-strong` and, outside those trees, the same FORTIFY level (V4-290); the project's own archives import `__stack_chk_fail`; since V4-24b, each tree's sanitizer flags by its intent -- `-fsanitize=undefined` and `-fno-sanitize-recover=undefined` in a UBSan or fuzz tree, `-fsanitize=address` in an ASan or fuzz tree, none in any other
 - check `ubsan_aborts` "PASS: ubsan_aborts: a planted signed overflow stops the process"

@@ -1720,7 +1720,7 @@ int main(void) {
 
     /* V4-384 (NEW-2): overflow-free ranges_overlap rejects SIZE_MAX without terminating session. */
     {
-        session_pair_t p;
+        sp_t p;
         p_open_pair(&p, SESSION_PAD_BUCKET_MIN, SESSION_PAD_BUCKET_MIN);
         uint8_t buf[128];
         memset(buf, 0, sizeof buf);

@@ -134,6 +134,7 @@ try {
     await store.create({ handle: 'h1', serverId: 'authd', serverPub: new Uint8Array([1, 2, 3]), envelope: new Uint8Array([9]) });
     const t = { store, client: {
       newIdentity: () => ({ envelope: new Uint8Array([7]), publicImage: new Uint8Array([8]), handle: 'h1' }),
+      rotateIdentity: () => ({ envelope: new Uint8Array([7]), publicImage: new Uint8Array([8]), handle: 'h1' }),
       login: async () => ({ code: new Uint8Array(32), close: async () => {},
                             rotate: async () => { throw new Error('timed out waiting for the daemon'); } }) } };
     const site = (url) => url === '/api/me' ? json(200, { user: 'alice', handle: 'h1' })

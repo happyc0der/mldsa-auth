@@ -52,7 +52,7 @@ jobs:
       - name: Configure and build (Release, default target)
         run: |
           cmake -S . -B build-bench -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-bench -j
+          cmake --build build-bench -j "$(nproc 2>/dev/null || echo 4)"
 
       # Req 4.10 / Performance Req 3, proven in the binary. Until V3-5 this
       # had only ever run on arm64.

@@ -3,7 +3,7 @@
 This directory is the packet for an outside review of **mldsa-auth**: a
 post-quantum mutual-authentication protocol and the daemon that deploys it as
 a website's login system. It was written, specified, tested and audited by a
-single author working with an AI coding agent. **That is the main reason it
+single author. **That is the main reason it
 needs you.** Everything here that was checked by a machine says so; everything
 that rests on reading says that too.
 

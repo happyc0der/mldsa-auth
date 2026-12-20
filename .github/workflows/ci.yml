@@ -109,7 +109,7 @@ jobs:
           cmake -S . -B "$BUILD_DIR" -DCMAKE_C_COMPILER=${{ matrix.cc }} $extra $opt
 
       - name: Build
-        run: cmake --build "$BUILD_DIR" -j
+        run: cmake --build "$BUILD_DIR" -j "$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
       - name: Standing rule 2 — prove the instrumentation is linked
         if: matrix.config == 'asan' || matrix.config == 'ubsan'
@@ -155,7 +155,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/deps   # V4-85: pinned deps from the Actions cache
 
       - name: Record the runner (the label's meaning changes over time)
         run: |
@@ -216,7 +215,7 @@ jobs:
       - name: Configure and build the fuzz tree
         run: |
           cmake -S . -B build-fuzz -DCMAKE_C_COMPILER=clang -DMLDSA_FUZZ=ON
-          cmake --build build-fuzz -j
+          cmake --build build-fuzz -j "$(nproc 2>/dev/null || echo 4)"
 
       - name: Standing rule 3 + fuzz-labelled tests
         # --no-tests=error (V4-290, F485): a label that stopped registering
@@ -268,7 +267,7 @@ jobs:
         run: |
           cmake -S . -B build-release -DCMAKE_C_COMPILER=${{ matrix.cc }} \
                 -DCMAKE_BUILD_TYPE=Release -DMLDSA_OQS_OPT_TARGET=x86-64-v3
-          cmake --build build-release -j
+          cmake --build build-release -j "$(nproc 2>/dev/null || echo 4)"
 
       - name: Standing rule 3 + suite
         run: tools/check_build_current.sh build-release && ctest --test-dir build-release --output-on-failure
@@ -283,16 +282,16 @@ jobs:
       - name: The install tree is exactly what ships
         run: |
           find stage -type f | LC_ALL=C sort | tee installed.txt
-          cat > expected-installed.txt <<'EOF'
-stage/bin/authd_admin
-stage/bin/authd_client
-stage/bin/mldsa-authd
-stage/share/mldsa-authd/Caddyfile.example
-stage/share/mldsa-authd/authd.conf.example
-stage/share/mldsa-authd/mldsa-authd-audit.service
-stage/share/mldsa-authd/mldsa-authd-audit.timer
-stage/share/mldsa-authd/mldsa-authd.service
-EOF
+          printf '%s\n' \
+            'stage/bin/authd_admin' \
+            'stage/bin/authd_client' \
+            'stage/bin/mldsa-authd' \
+            'stage/share/mldsa-authd/Caddyfile.example' \
+            'stage/share/mldsa-authd/authd.conf.example' \
+            'stage/share/mldsa-authd/mldsa-authd-audit.service' \
+            'stage/share/mldsa-authd/mldsa-authd-audit.timer' \
+            'stage/share/mldsa-authd/mldsa-authd.service' \
+            > expected-installed.txt
           diff -u expected-installed.txt installed.txt || {
             echo "::error::the install tree is not the exact eight files that ship"; exit 1; }
 
@@ -352,11 +351,23 @@ EOF
 
       - name: Emscripten, pinned (emsdk at a fixed commit, SDK 6.0.9)
         run: |
-          git clone --quiet https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
-          git -C "$RUNNER_TEMP/emsdk" checkout --quiet --detach "$EMSDK_COMMIT"
-          test "$(git -C "$RUNNER_TEMP/emsdk" rev-parse HEAD)" = "$EMSDK_COMMIT"
-          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
-          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/emsdk"
+            if git clone --quiet https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk" &&
+               git -C "$RUNNER_TEMP/emsdk" checkout --quiet --detach "$EMSDK_COMMIT" &&
+               test "$(git -C "$RUNNER_TEMP/emsdk" rev-parse HEAD)" = "$EMSDK_COMMIT" &&
+               "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION" &&
+               "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"; then
+              exit 0
+            fi
+            echo "emsdk setup attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then
+              echo "retrying in $((attempt * 20)) s"
+              sleep $((attempt * 20))
+            fi
+          done
+          echo "::error::emsdk setup failed after 3 attempts"
+          exit 1
 
       # CTest runs the wasm tests with the PINNED node, named explicitly --
       # left alone it would use whichever node Emscripten's config names.
@@ -439,17 +450,12 @@ EOF
           grep -q "^PASS: DEPLOY: all checks" unit.log || {
             echo "::error::the unit gate did not report all checks passing"; exit 1; }
 
-      - name: Populate the dependency cache
-        run: sh deploy/fetch-deps.sh "$RUNNER_TEMP/deps"
-
-      # The happy path AND three controls: a cache git cannot read, one
-      # changed byte, and a clone moved off the pinned commit. The controls
-      # are the point -- an offline cache is the one place a mistake would
-      # silently WEAKEN a pin.
+      # Use the dependency cache restored by ./.github/actions/deps (5x retry)
+      # instead of downloading all three archives from live origins per push.
       - name: Build with the network switched off, and prove the cache is checked
         run: |
           set -o pipefail
-          sh tests/offline_build.sh "$RUNNER_TEMP/deps" 2>&1 | tee offline.log
+          sh tests/offline_build.sh "$MLDSA_DEPS_CACHE" 2>&1 | tee offline.log
           grep -q "^SKIP:" offline.log && { echo "::error::the offline gate skipped"; exit 1; }
           grep -q "^PASS: OFFLINE: all checks" offline.log || {
             echo "::error::the offline gate did not report all checks passing"; exit 1; }
@@ -467,7 +473,7 @@ EOF
           set -o pipefail
           cmake --version | head -1
           c++ --version | head -1
-          sh tests/consumer_subproject.sh "$PWD" "$RUNNER_TEMP/deps" 2>&1 | tee consumer.log
+          sh tests/consumer_subproject.sh "$PWD" "$MLDSA_DEPS_CACHE" 2>&1 | tee consumer.log
           grep -q "^SKIP:" consumer.log && { echo "::error::the consumer gate skipped"; exit 1; }
           grep -q "^FAIL:" consumer.log && { echo "::error::the consumer gate failed"; exit 1; }
           grep -q "^PASS: CONSUMER: all checks" consumer.log || {
@@ -581,10 +587,24 @@ EOF
           echo "$NODE_SHA256  $RUNNER_TEMP/node.tar.xz" | sha256sum -c -
           sudo tar -xJf "$RUNNER_TEMP/node.tar.xz" -C /usr/local --strip-components=1
           node --version
-          git clone --quiet https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
-          git -C "$RUNNER_TEMP/emsdk" checkout --quiet --detach "$EMSDK_COMMIT"
-          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION" > /dev/null
-          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION" > /dev/null
+          ok_emsdk=0
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/emsdk"
+            if git clone --quiet https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk" &&
+               git -C "$RUNNER_TEMP/emsdk" checkout --quiet --detach "$EMSDK_COMMIT" &&
+               test "$(git -C "$RUNNER_TEMP/emsdk" rev-parse HEAD)" = "$EMSDK_COMMIT" &&
+               "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION" > /dev/null &&
+               "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION" > /dev/null; then
+              ok_emsdk=1
+              break
+            fi
+            echo "emsdk setup attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then
+              echo "retrying in $((attempt * 20)) s"
+              sleep $((attempt * 20))
+            fi
+          done
+          [ "$ok_emsdk" -eq 1 ] || { echo "::error::emsdk setup failed after 3 attempts"; exit 1; }
           echo "EMSDK_ENV=$RUNNER_TEMP/emsdk/emsdk_env.sh" >> "$GITHUB_ENV"
           # V4-100: a person in a browser against the deployment. Chrome for
           # Testing, pinned as the wasm job pins it; the userns rule is lifted

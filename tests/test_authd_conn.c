@@ -123,6 +123,7 @@ static int daemon_start(daemon_t *d, size_t nslots, const char *dbname)
 
     if (evloop_init(&d->ev, d->slots, nslots, 10000u, 60000u,
                     authd_conn_on_frame, authd_conn_on_close, &d->app) != 0) { return -1; }
+    d->app.ev = &d->ev;
     if (listener_open_loopback(0, 16, &d->lfd, &d->port) != LISTENER_OK) { return -1; }
     if (evloop_add_listener(&d->ev, d->lfd, (uid_t)-1) != 0) { return -1; }
     return 0;
