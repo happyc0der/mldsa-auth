@@ -878,7 +878,7 @@ everyone behind that address is refused until it refills** (spec §18). Watch
 for it:
 
 ```bash
-journalctl -u mldsa-authd | grep -c 'event=refused-rate-limited'
+journalctl -u mldsa-authd | grep -c 'event=refused-rate-limited' || true
 ```
 
 A steady trickle is probers being priced; a burst of them from one `src`

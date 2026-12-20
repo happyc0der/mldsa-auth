@@ -211,7 +211,7 @@ echo "PASS: CADDY: the daemon recorded the client address from Caddy's PROXY v2 
 # a configuration nobody deploys; killing the first needs process tools the
 # image does not ship. Two ports is the arrangement with no moving parts.
 inc "sed -e '/proxy_protocol v2/d' -e 's/^:8080 {/:8081 {/' /etc/Caddyfile > /etc/Caddyfile.nopp"
-inc "grep -q '^:8081 {' /etc/Caddyfile.nopp && ! grep -q proxy_protocol /etc/Caddyfile.nopp" \
+inc "grep -q '^:8081 {' /etc/Caddyfile.nopp && ! grep -v '^[[:space:]]*#' /etc/Caddyfile.nopp | grep -q proxy_protocol" \
     || fail "the no-preamble Caddyfile was not derived as intended"
 inc "caddy start --config /etc/Caddyfile.nopp --adapter caddyfile > /tmp/caddy2.log 2>&1" \
     || { inc "cat /tmp/caddy2.log"; fail "the second caddy would not start"; }
