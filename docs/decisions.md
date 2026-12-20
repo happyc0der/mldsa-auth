@@ -25334,3 +25334,21 @@ across all 5 Wave 2 lanes, and documentation/spec honesty fixes:
   and errata `197`/`198`/`200`/`202`, fixed `F918`/`F922`/`F923` attributions,
   exact `nightly.yml` job count (`200` -> `32`), `headless Chromium` in
   `README.md`.
+
+## V4-390 and V4-391: CI rehearsal and systemd start-limit fixes (F273)
+
+- **V4-390 (`8802a12`):** fixed two harness defects surfaced by CI run
+  `50572846282`: `tests/caddy_proxy.sh` stripped comment lines before checking
+  `/etc/Caddyfile.nopp` for `proxy_protocol`, and `deploy/RUNBOOK.md` step 16
+  added `|| true` to `grep -c 'event=refused-rate-limited'` because zero
+  matches are expected under `set -o pipefail` + `trap ERR`.
+- **V4-391:** CI run `50574101340` measured
+  `active=failed sub=failed result=exit-code restarts=4 listed-failed=1` and
+  `after-repair=active` on both Ubuntu 24.04 and 26.04 with `StartLimitBurst=5`,
+  while `StartLimitIntervalSec=120` caused `start-limit-hit` across normal
+  rehearsal restarts on Ubuntu 26.04 (`03:12:17`..`03:14:13`, 116 s). Changed
+  `StartLimitIntervalSec=20` in `deploy/mldsa-authd.service` and
+  `deploy/mldsa-site.service.example` (keeping `StartLimitBurst=5`), added
+  `RestartPreventExitStatus=2 3` in `deploy/mldsa-authd.service` `[Service]`,
+  and updated `deploy/RUNBOOK.md` step 9, `docs/mldsa-authd-spec.md` erratum
+  201, and `docs/v4/audit.md` `F273`.

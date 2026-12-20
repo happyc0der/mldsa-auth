@@ -327,9 +327,12 @@ that and restart. Until then the daemon holds fewer connections than
 rest with `accept-refused-no-slot`; `authd_admin` keeps working.
 
 **If it does not start because the configuration, the key or the passphrase
-is refused** (exit 3), the unit bounds restarts with `StartLimitIntervalSec=120`
-and `StartLimitBurst=5` (since V4-385, F273/DEPLOY-04): after five failed
-attempts it enters state `failed` and appears in `systemctl --failed`. Read the
+is refused** (exit 2 or 3), `RestartPreventExitStatus=2 3` stops retries on
+the first failure from the daemon itself (without repeating the 256 MiB
+Argon2id unseal), and `StartLimitIntervalSec=20` with `StartLimitBurst=5`
+bounds `ExecStartPre=` or crash loops to five starts in 20 seconds (since
+V4-385/V4-391, F273/DEPLOY-04): once exceeded it enters state `failed` and
+appears in `systemctl --failed`. Read the
 reason in `journalctl -u mldsa-authd -n 20`, fix the file, run
 `sudo systemctl reset-failed mldsa-authd`, and start it again. Also confirm
 `timedatectl status` reports `System clock synchronized: yes` (DEPLOY-06) and

@@ -20,10 +20,11 @@ Documentation=https://github.com/happyc0der/mldsa-auth
 # proxy first tries.
 After=network.target time-sync.target
 Wants=network.target time-sync.target
-# F273 / DEPLOY-04: exit 3 loops past systemd's default 5-in-10s limit because
-# RestartSec=2s spans >2 s per cycle. Bound restarts so persistent config/key
-# errors enter `failed` and appear in `systemctl --failed`.
-StartLimitIntervalSec=120
+# F273 / DEPLOY-04: exit 3 from ExecStartPre= loops past systemd's default
+# 5-in-10s limit because RestartSec=2s spans >2 s per cycle. A 5-in-20s
+# start limit catches crash/bad-config loops (~8-10 s) and enters `failed`
+# without tripping on legitimate operator restarts across maintenance steps.
+StartLimitIntervalSec=20
 StartLimitBurst=5
 # DEPLOY-04: wait for late-mounted state/config volumes before creating dirs.
 RequiresMountsFor=/var/lib/mldsa-authd /etc/mldsa-authd
@@ -49,6 +50,10 @@ ExecStart=/usr/local/bin/mldsa-authd --config /etc/mldsa-authd/authd.conf
 # counts as a clean exit. Use `systemctl restart` to apply a change.
 Restart=on-failure
 RestartSec=2s
+# F273: exit 2 (usage) and exit 3 (refused config/key/passphrase) from
+# ExecStart= cannot succeed on retry; stop on the first failure without
+# burning repeat 256 MiB Argon2id cycles.
+RestartPreventExitStatus=2 3
 
 # The watchdog (V4-126, F209). The daemon sends WATCHDOG=1 once a second from
 # its event loop; if none arrives for 30 s the loop is not coming round --

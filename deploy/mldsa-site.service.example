@@ -12,7 +12,7 @@ Description=mldsa-auth reference site (Node.js)
 Documentation=https://github.com/happyc0der/mldsa-auth
 After=network.target mldsa-authd.service
 Wants=mldsa-authd.service
-StartLimitIntervalSec=120
+StartLimitIntervalSec=20
 StartLimitBurst=5
 RequiresMountsFor=/opt/mldsa-site /etc/mldsa-site
 
