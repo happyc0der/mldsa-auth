@@ -3434,6 +3434,70 @@ static void test_stdfds(void)
           "stdfds: standard error, standard input, and the two together are each reported exactly (F280)");
 }
 
+/* V4-397 (F872): CLI paging flags --after, --all, --active. */
+static void test_v397_paging_cli(void)
+{
+    static char out[8192], err[4096], reqs[4096];
+    char sp[sizeof g_dir + 32u], nosock[sizeof g_dir + 32u];
+    (void)snprintf(sp, sizeof sp, "%s/v397.sock", g_dir);
+    (void)snprintf(nosock, sizeof nosock, "%s/no-such-397.sock", g_dir);
+
+    /* Reject leading-zero --after on audit-tail without touching the socket. */
+    const int rc_bad = run_admin_capture((char *[]){ "authd_admin", "audit-tail", "--socket", nosock,
+                                                      "--n", "5", "--after", "01", NULL },
+                                         err, sizeof err);
+    CHECK(rc_bad == 2, "v397 cli: audit-tail --after 01 rejected as usage (F872)");
+
+    /* Fake 2-page daemon for list-users --all. */
+    (void)unlink(sp);
+    int lfd = lc_listen(sp);
+    pid_t kid = (lfd >= 0) ? fork() : -1;
+    if (kid == 0) {
+        static const char *const replies[2] = {
+            "OK count=1 more=1\nUSER user=753031 role=user status=active created=1\nEND\n",
+            "OK count=1 more=0\nUSER user=753032 role=user status=active created=2\nEND\n",
+        };
+        for (int p = 0; p < 2; p++) {
+            int cfd = accept(lfd, NULL, NULL);
+            if (cfd < 0) { _exit(1); }
+            char buf[512];
+            ssize_t r = read(cfd, buf, sizeof buf - 1u);
+            (void)r;
+            size_t wl = strlen(replies[p]);
+            ssize_t w = write(cfd, replies[p], wl);
+            (void)w;
+            (void)close(cfd);
+        }
+        _exit(0);
+    }
+    int rc_all = (kid > 0) ? run_admin_capture_stdout(
+        (char *[]){ "authd_admin", "list-users", "--socket", sp, "--all", NULL }, out, sizeof out) : -2;
+    if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+    if (lfd >= 0) { (void)close(lfd); }
+    (void)unlink(sp);
+    CHECK(rc_all == 0 && strstr(out, "USER user=753031 ") != NULL &&
+          strstr(out, "USER user=753032 ") != NULL &&
+          strstr(out, "more=1") != NULL && strstr(out, "more=0") != NULL,
+          "v397 cli: list-users --all walks two pages and exits 0 (F872)");
+
+    /* Capture exact wire command for list-devices --active --after. */
+    char keep[sizeof g_dir + 32u];
+    (void)snprintf(keep, sizeof keep, "%s/v397.kept", g_dir);
+    (void)unlink(keep);
+    lfd = lc_listen(sp);
+    kid = (lfd >= 0) ? lc_daemon_keep(lfd, "OK count=0 more=0\nEND\n", keep) : -1;
+    int rc_ld = (kid > 0) ? run_admin_capture_stdout(
+        (char *[]){ "authd_admin", "list-devices", "--socket", sp, "--user", "u1",
+                    "--active", "--after", "d1", NULL }, out, sizeof out) : -2;
+    if (kid > 0) { (void)waitpid(kid, NULL, 0); }
+    if (lfd >= 0) { (void)close(lfd); }
+    (void)unlink(sp);
+    reqs[0] = '\0';
+    (void)slurp(keep, reqs, sizeof reqs);
+    CHECK(rc_ld == 0 && strcmp(reqs, "LIST-DEVICES user=7531 active=1 after=6431\n") == 0,
+          "v397 cli: list-devices --active --after sends active=1 and hex cursor (F872)");
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -3475,6 +3539,7 @@ int main(void)
     test_admin_arguments();
     test_keygen_crlf();
     test_v380_admin();
+    test_v397_paging_cli();
 
     char cmd[512];
     (void)snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

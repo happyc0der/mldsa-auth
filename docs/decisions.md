@@ -25503,3 +25503,43 @@ stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
 5. **Campaign `v217` (`LT1`, `PF1`, `PF2`, `PR1`, `RC1`, `RC2`):** added 6
    must-kill mutations bringing the suite to 1,039 mutations across 187
    campaigns (1,094 anchors), and updated spec v1.139 (errata 205–206).
+
+## V4-397 (2026-12-25): Close `F585`, `F636`, `F872`, `F908`, `F398` (Batch 2)
+
+1. **`F585` (`apps/authd/keyfile.{h,c}`, `tests/test_authd_keyfile.c`, `tests/CMakeLists.txt`, `tools/check_store_fault_hook.sh`, `tests/gate_claims.sh`):**
+   `publish_how()` and `keyfile_promote_expect()` now check
+   `keyfile_fsync_parent_dir()` (ignoring `EINVAL`/`ENOTSUP`/`EROFS`). Only
+   newly linked `!over` files are unlinked on failure; replacement targets
+   (`over == 1` and `keyfile_promote`) are never unlinked.
+   `keyfile_restage_sealed()` keeps its `fsync_parent_dir(path)` call intact
+   for `mutate_v208.py SI3`. Added test-only `MLDSA_KEYFILE_FAULT_HOOK`
+   (`keyfile_fault_arm_dirsync`) compiled solely into `test_authd_keyfile` and
+   extended `tools/check_store_fault_hook.sh` (plus `tests/gate_claims.sh`) to
+   assert `keyfile_fault_arm` is absent from `libmldsa_authd.a`,
+   `libmldsa_client.a`, and all shipped binaries.
+2. **`F636` (`apps/authd/store/store.c`, `tests/test_authd_store.c`):**
+   added `backup_fsync_parent_dir()` (ignoring `EINVAL`/`ENOTSUP`/`EROFS`)
+   called after closing the descriptor in `store_backup()`; real sync errors
+   return `STORE_ERR_IO` and remove the newly created backup when `ours`.
+   Added test-only `store_fault_arm_dirsync` under `MLDSA_STORE_FAULT_HOOK`.
+3. **`F872` (`apps/authd/store/store.{h,c}`, `localapi.c`, `authd_cli.c`, `deploy/RUNBOOK.md`):**
+   added keyset-paginated `store_list_users_after()`,
+   `store_list_devices_after()` (with `active_only`), and `store_audit_after()`
+   ordered strictly by PK (`user_id ASC`, `handle ASC`, `seq ASC`). Exposed
+   `LIST-USERS [after=]`, `LIST-DEVICES user= [after=] [active=1]`, and
+   `AUDIT-TAIL n= [after=]` returning `OK count=N more=0|1` (allowing
+   `after=0`, rejecting `after=01` per F395, preserving `mutate_v138.py FA2`
+   and legacy `too-many` when paging flags are omitted). Added `--after`,
+   `--all`, and `--active` to `authd_admin` and updated `deploy/RUNBOOK.md`.
+4. **`F908` (`apps/authd/localapi.c`, `apps/authd/store/store.c`):**
+   `h_revoke_device` and `set_user_status` pass `admin.sock` or `site.sock` as
+   `by`; `format_audit_detail()` writes `<by>` or `<by>:<sanitized-reason>`
+   (printable ASCII `0x21..0x7e` excluding `=`, capped at 96 chars) into the
+   MAC-chained audit `detail` field.
+5. **`F398` (`docs/mldsa-authd-spec.md` §8, `tests/test_authd_localapi.c`):**
+   kept `via=signup` refusing existing users with `ERR code=user-exists`,
+   scoped `idempotent=1` to `via=site` and `via=recovery` in erratum 207, and
+   pinned a byte-identical `via=signup` retry in `test_authd_localapi`.
+6. **Campaign `v218` (`DS1–DS3`, `BD1`, `PG1–PG3`, `AD1–AD2`):** added 9
+   must-kill mutations bringing the suite to 1,048 mutations across 188
+   campaigns (187 Linux + `v35`), and updated spec v1.140 (errata 207–208).

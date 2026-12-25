@@ -16,8 +16,10 @@ BUILD="${2:-}"
 [ -f "$REPO/deploy/mldsa-authd.service" ] || { echo "FAIL: GATES: no repo at '$REPO'"; exit 2; }
 DAEMON="$BUILD/apps/authd/mldsa-authd"
 LIB="$BUILD/apps/authd/libmldsa_authd.a"
+KLIB="$BUILD/apps/authd/libmldsa_client.a"
 STORE_TEST="$BUILD/tests/test_authd_store"
-for f in "$DAEMON" "$LIB" "$STORE_TEST"; do
+KEYFILE_TEST="$BUILD/tests/test_authd_keyfile"
+for f in "$DAEMON" "$LIB" "$KLIB" "$STORE_TEST" "$KEYFILE_TEST"; do
     [ -f "$f" ] || { echo "FAIL: GATES: $f is not built"; exit 2; }
 done
 D=$(mktemp -d "${TMPDIR:-/tmp}/gate-claims.XXXXXX") || { echo "FAIL: GATES: mktemp"; exit 2; }
@@ -125,8 +127,8 @@ done
 
 # --- HOOK -------------------------------------------------------------------
 H="$D/hook"
-mkdir -p "$H/apps/authd" "$H/tests" && cp "$LIB" "$H/apps/authd/" && cp "$DAEMON" "$H/apps/authd/" &&
-    cp "$STORE_TEST" "$H/tests/" && chmod +x "$H/apps/authd/mldsa-authd" "$H/tests/test_authd_store"
+mkdir -p "$H/apps/authd" "$H/tests" && cp "$LIB" "$KLIB" "$H/apps/authd/" && cp "$DAEMON" "$H/apps/authd/" &&
+    cp "$STORE_TEST" "$KEYFILE_TEST" "$H/tests/" && chmod +x "$H/apps/authd/mldsa-authd" "$H/tests/test_authd_store" "$H/tests/test_authd_keyfile"
 if bash "$REPO/tools/check_store_fault_hook.sh" "$H" > "$D/h.out" 2>&1; then
     ok "HOOK: a tree of the real library, daemon and store test passes (the control)"
 else

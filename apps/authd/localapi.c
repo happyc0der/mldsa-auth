@@ -878,7 +878,8 @@ static ev_action_t h_revoke_device(authd_app_t *app, authd_slot_t *slot, const r
         }
     }
     int revoked_now = 0;
-    const store_status_t s = store_revoke_device_said(app->store, handle, handle_len, "local-api",
+    const char *by = slot->is_admin ? "admin.sock" : "site.sock";   /* V4-397 (F908) */
+    const store_status_t s = store_revoke_device_said(app->store, handle, handle_len, by,
                                                       (reason_len > 0u) ? reason : NULL, reason_len, &revoked_now);
     if (s == STORE_ERR_NOT_FOUND) {
         return send_err(slot, "unknown");
@@ -919,10 +920,11 @@ static ev_action_t set_user_status(authd_app_t *app, authd_slot_t *slot, const r
         get_hex(req, "reason", reason, sizeof reason, &reason_len, 0u) != 0) {
         return send_err(slot, "malformed");
     }
+    const char *by = slot->is_admin ? "admin.sock" : "site.sock";   /* V4-397 (F908) */
     const store_status_t s = disable
-        ? store_disable_user(app->store, user, user_len, "local-api",
+        ? store_disable_user(app->store, user, user_len, by,
                              (reason_len > 0u) ? reason : NULL, reason_len)
-        : store_enable_user(app->store, user, user_len, "local-api");
+        : store_enable_user(app->store, user, user_len, by);
     if (s == STORE_ERR_NOT_FOUND) {
         return send_err(slot, "unknown");
     }
@@ -1065,16 +1067,77 @@ static ev_action_t finish_list(authd_slot_t *slot, resp_t *body, list_ctx_t *c)
     return send_resp(slot, &out);
 }
 
+/* V4-397 (F872): keyset-paginated list reply carrying `more=0|1`. */
+static ev_action_t finish_list_paged(authd_slot_t *slot, resp_t *body, list_ctx_t *c, int has_more)
+{
+    if (c->too_many) {
+        return send_err(slot, "too-many");
+    }
+    resp_t out;
+    resp_init(&out);
+    resp_add(&out, "OK count=%zu more=%d\n", c->n, has_more ? 1 : 0);
+    if (out.overflow || body->overflow || body->len > sizeof out.buf - out.len - 5u) {
+        return send_err(slot, "too-many");
+    }
+    memcpy(out.buf + out.len, body->buf, body->len);
+    out.len += body->len;
+    resp_add(&out, "END\n");
+    return send_resp(slot, &out);
+}
+
+/* Strict non-negative decimal integer (0..max_v), rejecting leading zeros on
+ * multi-digit values ("01" -> malformed, F395). Returns 0 on success. */
+static int parse_cursor_seq(const kv_t *kv, uint64_t max_v, int64_t *out)
+{
+    if (kv == NULL || kv->val_len == 0u || kv->val_len > 19u) {
+        return -1;
+    }
+    if (kv->val_len > 1u && kv->val[0] == '0') {
+        return -1;
+    }
+    uint64_t v = 0;
+    for (size_t i = 0; i < kv->val_len; i++) {
+        if (kv->val[i] < '0' || kv->val[i] > '9') {
+            return -1;
+        }
+        const uint64_t d = (uint64_t)(kv->val[i] - '0');
+        if (v > (max_v - d) / 10u) {
+            return -1;
+        }
+        v = v * 10u + d;
+    }
+    *out = (int64_t)v;
+    return 0;
+}
+
 static ev_action_t h_list_devices(authd_app_t *app, authd_slot_t *slot, const req_t *req)
 {
-    static const char *const allowed[] = { "user" };
-    if (!keys_are_known(req, allowed, 1u)) {
+    static const char *const allowed[] = { "user", "after", "active" };
+    if (!keys_are_known(req, allowed, 3u)) {
         return send_err(slot, "malformed");
     }
     uint8_t user[STORE_ID_MAX];
     size_t user_len = 0;
     if (get_hex(req, "user", user, sizeof user, &user_len, 1u) != 0 || !id_valid(user, user_len)) {
         return send_err(slot, "malformed");
+    }
+    const kv_t *after_kv = kv_get(req, "after");
+    const int has_after = (after_kv != NULL);
+    uint8_t after[STORE_ID_MAX];
+    size_t after_len = 0;
+    if (has_after) {
+        if (get_hex(req, "after", after, sizeof after, &after_len, 0u) != 0 ||
+            (after_len > 0u && !id_valid(after, after_len))) {
+            return send_err(slot, "malformed");
+        }
+    }
+    const kv_t *active_kv = kv_get(req, "active");
+    int active_only = 0;
+    if (active_kv != NULL) {
+        if (active_kv->val_len != 1u || active_kv->val[0] != '1') {
+            return send_err(slot, "malformed");
+        }
+        active_only = 1;
     }
     /* F419: an operator's devices are listed from admin.sock only. */
     if (!slot->is_admin) {
@@ -1091,6 +1154,16 @@ static ev_action_t h_list_devices(authd_app_t *app, authd_slot_t *slot, const re
     resp_t body;
     resp_init(&body);
     list_ctx_t c = { &body, 0u, 0 };
+    if (has_after || active_only) {
+        int has_more = 0;
+        if (store_list_devices_after(app->store, user, user_len,
+                                     (after_len > 0u) ? after : NULL, after_len,
+                                     active_only, AUTHD_LIST_MAX, on_device, &c,
+                                     &has_more) != STORE_OK) {
+            return send_err(slot, "internal");
+        }
+        return finish_list_paged(slot, &body, &c, has_more);
+    }
     if (store_list_devices(app->store, user, user_len, on_device, &c) != STORE_OK) {
         return send_err(slot, "internal");
     }
@@ -1099,8 +1172,28 @@ static ev_action_t h_list_devices(authd_app_t *app, authd_slot_t *slot, const re
 
 static ev_action_t h_list_users(authd_app_t *app, authd_slot_t *slot, const req_t *req)
 {
-    if (req->n_kv != 0u) {
+    static const char *const allowed[] = { "after" };
+    if (!keys_are_known(req, allowed, 1u)) {
         return send_err(slot, "malformed");
+    }
+    const kv_t *after_kv = kv_get(req, "after");
+    if (after_kv != NULL) {
+        uint8_t after[STORE_ID_MAX];
+        size_t after_len = 0;
+        if (get_hex(req, "after", after, sizeof after, &after_len, 0u) != 0 ||
+            (after_len > 0u && !id_valid(after, after_len))) {
+            return send_err(slot, "malformed");
+        }
+        resp_t body;
+        resp_init(&body);
+        list_ctx_t c = { &body, 0u, 0 };
+        int has_more = 0;
+        if (store_list_users_after(app->store,
+                                   (after_len > 0u) ? after : NULL, after_len,
+                                   AUTHD_LIST_MAX, on_user, &c, &has_more) != STORE_OK) {
+            return send_err(slot, "internal");
+        }
+        return finish_list_paged(slot, &body, &c, has_more);
     }
     resp_t body;
     resp_init(&body);
@@ -1113,8 +1206,8 @@ static ev_action_t h_list_users(authd_app_t *app, authd_slot_t *slot, const req_
 
 static ev_action_t h_audit_tail(authd_app_t *app, authd_slot_t *slot, const req_t *req)
 {
-    static const char *const allowed[] = { "n" };
-    if (!keys_are_known(req, allowed, 1u)) {
+    static const char *const allowed[] = { "n", "after" };
+    if (!keys_are_known(req, allowed, 2u)) {
         return send_err(slot, "malformed");
     }
     const kv_t *kv = kv_get(req, "n");
@@ -1131,6 +1224,21 @@ static ev_action_t h_audit_tail(authd_app_t *app, authd_slot_t *slot, const req_
     }
     if (n == 0u || n > AUTHD_LIST_MAX) {
         return send_err(slot, "malformed");
+    }
+    const kv_t *after_kv = kv_get(req, "after");
+    if (after_kv != NULL) {
+        int64_t after_seq = 0;
+        if (parse_cursor_seq(after_kv, (uint64_t)INT64_MAX, &after_seq) != 0) {
+            return send_err(slot, "malformed");
+        }
+        resp_t body;
+        resp_init(&body);
+        list_ctx_t c = { &body, 0u, 0 };
+        int has_more = 0;
+        if (store_audit_after(app->store, after_seq, n, on_audit, &c, &has_more) != STORE_OK) {
+            return send_err(slot, "internal");
+        }
+        return finish_list_paged(slot, &body, &c, has_more);
     }
     resp_t body;
     resp_init(&body);

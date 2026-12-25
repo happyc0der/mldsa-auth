@@ -609,9 +609,10 @@ outside if any of them was for a stolen key. For a device that rotated away
 from a stolen or superseded key after the backup, do **not** try to rotate
 again (its old secret key is already overwritten): run `revoke-device` (step
 21) and enrol a fresh key (step 11 for an operator, step 21 for a user).
-Note that `audit-tail --n 24` returns **at most 24 events** (F872): if more
-than 24 events occurred since the backup, older revocations, disables, and
-rotations are silently omitted — consult your off-host logs and records too.
+Note that `audit-tail --n 24` returns **at most 24 events**: if more than 24
+events occurred since the backup, older revocations, disables, and rotations
+are omitted unless you page forward with `--after 0 --all` (F872, fixed in
+V4-397) or consult your off-host logs and records too.
 
 Then stop the service, move the old store and its write-ahead log aside, put
 the backup in place and start it. The block does nothing while an earlier
@@ -1208,11 +1209,15 @@ which of those the daemon answers. `sudo authd_admin …` (root) needs `0` in
 the list. A uid in the list that is neither root nor the daemon's own cannot
 use the socket at all, and `--check-config` says so (since V4-380).
 
-`list-users`, `list-devices` and `audit-tail` answer at most 24 entries. Past
-that, `list-users` and `list-devices` are refused `too-many` and `audit-tail`
-shows the newest 24; revoked devices count. Until those commands can page
-(audit F872, open), `disable-user` still works on a user you cannot list, and
-the store's `devices` table can be read from a backup with `sqlite3`.
+Without paging flags, `list-users`, `list-devices` and `audit-tail` keep the
+legacy 24-entry bound (`too-many` past 24; newest 24 for `audit-tail`; revoked
+devices included). Past 24 entries, pass `--all` (or `--after <cursor>`) to
+walk every page (`OK count=N more=0|1`, 24 entries per page; `--all` prints
+one `OK ... END` frame per page), and pass `--active` to `list-devices`
+to omit revoked devices (F872, fixed in V4-397): e.g.
+`authd_admin list-users --socket /run/mldsa-authd/admin.sock --all`,
+`authd_admin list-devices --socket /run/mldsa-authd/admin.sock --user ID --active --all`,
+and `authd_admin audit-tail --socket /run/mldsa-authd/admin.sock --after 0 --all`.
 
 ## 22. Upgrade
 

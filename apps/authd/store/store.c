@@ -119,10 +119,24 @@ static store_backup_observer_t g_store_backup_observer = NULL;
 void store_fault_arm_backup_observer(store_backup_observer_t fn);
 void store_fault_arm_backup_observer(store_backup_observer_t fn) { g_store_backup_observer = fn; }
 #define STORE_BACKUP_OBSERVE(p) do { if (g_store_backup_observer != NULL) { g_store_backup_observer(p); } } while (0)
+
+/* V4-397 (F636): fault hook for store_backup()'s parent directory sync.
+ * Keeps "store_fault_arm" in the name so tools/check_store_fault_hook.sh
+ * asserts it is absent from all shipped artifacts. */
+static int g_store_dirsync_fault = 0;
+void store_fault_arm_dirsync(int err);
+void store_fault_arm_dirsync(int err) { g_store_dirsync_fault = err; }
+static int store_dirsync_fault_take(void)
+{
+    const int e = g_store_dirsync_fault;
+    g_store_dirsync_fault = 0;
+    return e;
+}
 #else
 #define STORE_FAULT_POINT() (0)
 #define STORE_COMMIT_FAULT() (0)
 #define STORE_BACKUP_OBSERVE(p) ((void)0)
+#define store_dirsync_fault_take() (0)
 #endif
 
 struct store {
@@ -342,6 +356,30 @@ static store_status_t audit_head(const store_t *s, int64_t *seq_out, uint8_t mac
     }
     sqlite3_finalize(st);
     return r;
+}
+
+/* V4-397 (F908): format audit detail for revocation/disable/enable as `<by>`
+ * or `<by>:<sanitized-reason>`, capped at 96 chars (+ NUL = 97 bytes, matching
+ * localapi.c's detail word[97]). Sanitized reason allows printable ASCII
+ * 0x21..0x7e excluding '='; all other bytes become '.'. */
+#define STORE_AUDIT_DETAIL_MAX 96u
+
+static void format_audit_detail(char out[STORE_AUDIT_DETAIL_MAX + 1u],
+                                const char *by, const uint8_t *reason, size_t reason_len)
+{
+    size_t n = 0;
+    const char *src = (by != NULL) ? by : "";
+    for (; src[0] != '\0' && n < STORE_AUDIT_DETAIL_MAX; src++) {
+        out[n++] = src[0];
+    }
+    if (reason != NULL && reason_len > 0u && n + 1u < STORE_AUDIT_DETAIL_MAX) {
+        out[n++] = ':';
+        for (size_t i = 0; i < reason_len && n < STORE_AUDIT_DETAIL_MAX; i++) {
+            const unsigned char ch = reason[i];
+            out[n++] = (ch > 0x20u && ch <= 0x7eu && ch != '=') ? (char)ch : '.';
+        }
+    }
+    out[n] = '\0';
 }
 
 /* Appends one audit row. MUST be called inside the caller's transaction.
@@ -1520,7 +1558,11 @@ static store_status_t set_user_status(store_t *s, const uint8_t *user_id, size_t
             sqlite3_finalize(dt);
         }
     }
-    if (r == STORE_OK) { r = audit_append(s, event, user_id, user_id_len, NULL, 0, by, now); }
+    if (r == STORE_OK) {
+        char detail[STORE_AUDIT_DETAIL_MAX + 1u];
+        format_audit_detail(detail, by, reason, reason_len);
+        r = audit_append(s, event, user_id, user_id_len, NULL, 0, detail, now);
+    }
     if (r != STORE_OK) { tx_rollback(s); return r; }
     return tx_commit(s);
 }
@@ -2126,7 +2168,11 @@ static store_status_t revoke_device_locked(store_t *s,
         r = STORE_ERR_DB;
     }
     sqlite3_finalize(st);
-    if (r == STORE_OK) { r = audit_append(s, "device-revoke", NULL, 0, handle, handle_len, by, now); }
+    if (r == STORE_OK) {
+        char detail[STORE_AUDIT_DETAIL_MAX + 1u];
+        format_audit_detail(detail, by, reason, reason_len);
+        r = audit_append(s, "device-revoke", NULL, 0, handle, handle_len, detail, now);
+    }
     return r;
 }
 
@@ -3320,6 +3366,56 @@ store_status_t store_list_users(const store_t *s, store_user_fn fn, void *ctx)
     return r;
 }
 
+store_status_t store_list_users_after(const store_t *s,
+                                      const uint8_t *after_user, size_t after_user_len,
+                                      size_t limit, store_user_fn fn, void *ctx,
+                                      int *has_more_out)
+{
+    if (has_more_out != NULL) { *has_more_out = 0; }
+    if (s == NULL || fn == NULL || limit == 0u || limit > (size_t)INT64_MAX - 1u) {
+        return STORE_ERR_ARG;
+    }
+    if ((after_user == NULL && after_user_len != 0u) ||
+        (after_user_len != 0u && !id_ok(after_user, after_user_len))) {
+        return STORE_ERR_ARG;
+    }
+    const char *sql = (after_user_len > 0u)
+        ? "SELECT user_id, role, status, created_at FROM users WHERE user_id > ?2 ORDER BY user_id ASC LIMIT ?1;"
+        : "SELECT user_id, role, status, created_at FROM users ORDER BY user_id ASC LIMIT ?1;";
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(s->db, sql, -1, &st, NULL) != SQLITE_OK) {
+        return STORE_ERR_DB;
+    }
+    store_status_t r = STORE_OK;
+    if (sqlite3_bind_int64(st, 1, (int64_t)(limit + 1u)) != SQLITE_OK ||
+        (after_user_len > 0u &&
+         sqlite3_bind_blob(st, 2, after_user, (int)after_user_len, SQLITE_TRANSIENT) != SQLITE_OK)) {
+        r = STORE_ERR_DB;
+    } else {
+        size_t seen = 0;
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            if (seen == limit) {
+                if (has_more_out != NULL) { *has_more_out = 1; }
+                break;
+            }
+            uint8_t uid[STORE_ID_MAX];
+            size_t uid_len = 0;
+            if (copy_blob_col(st, 0, uid, sizeof uid, &uid_len) != STORE_OK) { r = STORE_ERR_DB; break; }
+            store_role_t role = STORE_ROLE_USER;
+            (void)role_from_text(sqlite3_column_text(st, 1), &role);
+            const unsigned char *status = sqlite3_column_text(st, 2);
+            seen++;
+            if (fn(ctx, uid, uid_len, role, (const char *)status, sqlite3_column_int64(st, 3)) != 0) {
+                break;
+            }
+        }
+        if (r == STORE_OK && rc != SQLITE_DONE && rc != SQLITE_ROW) { r = STORE_ERR_DB; }
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
 store_status_t store_list_devices(const store_t *s, const uint8_t *user_id, size_t user_id_len,
                                   store_device_fn fn, void *ctx)
 {
@@ -3349,6 +3445,88 @@ store_status_t store_list_devices(const store_t *s, const uint8_t *user_id, size
             if (copy_blob_col(st, 1, label, sizeof label, &ll) != STORE_OK) { ll = 0; }
             if (copy_blob_col(st, 5, fp, sizeof fp, &fl) != STORE_OK) { fl = 0; }
             const unsigned char *status = sqlite3_column_text(st, 2);
+            if (fn(ctx, h, hl, label, ll, (const char *)status,
+                   sqlite3_column_int64(st, 3), sqlite3_column_int64(st, 4), fp, fl) != 0) {
+                break;
+            }
+        }
+        if (r == STORE_OK && rc != SQLITE_DONE && rc != SQLITE_ROW) { r = STORE_ERR_DB; }
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
+store_status_t store_list_devices_after(const store_t *s,
+                                        const uint8_t *user_id, size_t user_id_len,
+                                        const uint8_t *after_handle, size_t after_handle_len,
+                                        int active_only, size_t limit,
+                                        store_device_fn fn, void *ctx,
+                                        int *has_more_out)
+{
+    if (has_more_out != NULL) { *has_more_out = 0; }
+    if (s == NULL || fn == NULL || !id_ok(user_id, user_id_len) ||
+        limit == 0u || limit > (size_t)INT64_MAX - 1u) {
+        return STORE_ERR_ARG;
+    }
+    if ((after_handle == NULL && after_handle_len != 0u) ||
+        (after_handle_len != 0u && !id_ok(after_handle, after_handle_len))) {
+        return STORE_ERR_ARG;
+    }
+    const char *sql;
+    if (after_handle_len > 0u && active_only) {
+        sql = "SELECT d.handle, d.label, d.status, d.enrolled_at, d.last_seen,"
+              "       (SELECT dk.pk_fp FROM device_keys dk"
+              "         WHERE dk.handle = d.handle AND dk.status='active' LIMIT 1)"
+              "  FROM devices d WHERE d.user_id = ?1 AND d.status = 'active' AND d.handle > ?2"
+              "  ORDER BY d.handle ASC LIMIT ?3;";
+    } else if (after_handle_len > 0u) {
+        sql = "SELECT d.handle, d.label, d.status, d.enrolled_at, d.last_seen,"
+              "       (SELECT dk.pk_fp FROM device_keys dk"
+              "         WHERE dk.handle = d.handle AND dk.status='active' LIMIT 1)"
+              "  FROM devices d WHERE d.user_id = ?1 AND d.handle > ?2"
+              "  ORDER BY d.handle ASC LIMIT ?3;";
+    } else if (active_only) {
+        sql = "SELECT d.handle, d.label, d.status, d.enrolled_at, d.last_seen,"
+              "       (SELECT dk.pk_fp FROM device_keys dk"
+              "         WHERE dk.handle = d.handle AND dk.status='active' LIMIT 1)"
+              "  FROM devices d WHERE d.user_id = ?1 AND d.status = 'active'"
+              "  ORDER BY d.handle ASC LIMIT ?2;";
+    } else {
+        sql = "SELECT d.handle, d.label, d.status, d.enrolled_at, d.last_seen,"
+              "       (SELECT dk.pk_fp FROM device_keys dk"
+              "         WHERE dk.handle = d.handle AND dk.status='active' LIMIT 1)"
+              "  FROM devices d WHERE d.user_id = ?1"
+              "  ORDER BY d.handle ASC LIMIT ?2;";
+    }
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(s->db, sql, -1, &st, NULL) != SQLITE_OK) {
+        return STORE_ERR_DB;
+    }
+    store_status_t r = STORE_OK;
+    int bind_ok = sqlite3_bind_blob(st, 1, user_id, (int)user_id_len, SQLITE_TRANSIENT) == SQLITE_OK;
+    if (bind_ok && after_handle_len > 0u) {
+        bind_ok = sqlite3_bind_blob(st, 2, after_handle, (int)after_handle_len, SQLITE_TRANSIENT) == SQLITE_OK &&
+                  sqlite3_bind_int64(st, 3, (int64_t)(limit + 1u)) == SQLITE_OK;
+    } else if (bind_ok) {
+        bind_ok = sqlite3_bind_int64(st, 2, (int64_t)(limit + 1u)) == SQLITE_OK;
+    }
+    if (!bind_ok) {
+        r = STORE_ERR_DB;
+    } else {
+        size_t seen = 0;
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            if (seen == limit) {
+                if (has_more_out != NULL) { *has_more_out = 1; }
+                break;
+            }
+            uint8_t h[STORE_ID_MAX], label[STORE_ID_MAX], fp[64];
+            size_t hl = 0, ll = 0, fl = 0;
+            if (copy_blob_col(st, 0, h, sizeof h, &hl) != STORE_OK) { r = STORE_ERR_DB; break; }
+            if (copy_blob_col(st, 1, label, sizeof label, &ll) != STORE_OK) { ll = 0; }
+            if (copy_blob_col(st, 5, fp, sizeof fp, &fl) != STORE_OK) { fl = 0; }
+            const unsigned char *status = sqlite3_column_text(st, 2);
+            seen++;
             if (fn(ctx, h, hl, label, ll, (const char *)status,
                    sqlite3_column_int64(st, 3), sqlite3_column_int64(st, 4), fp, fl) != 0) {
                 break;
@@ -3398,6 +3576,50 @@ store_status_t store_audit_tail(const store_t *s, size_t n, store_audit_fn fn, v
     return r;
 }
 
+store_status_t store_audit_after(const store_t *s, int64_t after_seq, size_t limit,
+                                 store_audit_fn fn, void *ctx, int *has_more_out)
+{
+    if (has_more_out != NULL) { *has_more_out = 0; }
+    if (s == NULL || fn == NULL || after_seq < 0 ||
+        limit == 0u || limit > (size_t)INT64_MAX - 1u) {
+        return STORE_ERR_ARG;
+    }
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(s->db,
+            "SELECT seq, at, event, user_id, handle, detail FROM audit"
+            " WHERE seq > ?2 ORDER BY seq ASC LIMIT ?1;", -1, &st, NULL) != SQLITE_OK) {
+        return STORE_ERR_DB;
+    }
+    store_status_t r = STORE_OK;
+    if (sqlite3_bind_int64(st, 1, (int64_t)(limit + 1u)) != SQLITE_OK ||
+        sqlite3_bind_int64(st, 2, after_seq) != SQLITE_OK) {
+        r = STORE_ERR_DB;
+    } else {
+        size_t seen = 0;
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            if (audit_row_shape_ok(st, 0) == 0) { r = STORE_ERR_CORRUPT; break; }
+            if (seen == limit) {
+                if (has_more_out != NULL) { *has_more_out = 1; }
+                break;
+            }
+            uint8_t uid[STORE_ID_MAX], h[STORE_ID_MAX];
+            size_t ul = 0, hl = 0;
+            (void)copy_blob_col(st, 3, uid, sizeof uid, &ul);
+            (void)copy_blob_col(st, 4, h, sizeof h, &hl);
+            seen++;
+            if (fn(ctx, sqlite3_column_int64(st, 0), sqlite3_column_int64(st, 1),
+                   (const char *)sqlite3_column_text(st, 2), uid, ul, h, hl,
+                   (const char *)sqlite3_column_text(st, 5)) != 0) {
+                break;
+            }
+        }
+        if (r == STORE_OK && rc != SQLITE_DONE && rc != SQLITE_ROW) { r = STORE_ERR_DB; }
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
 /* --- backup ---------------------------------------------------------------- */
 
 void store_set_backup_tick(store_t *s, store_tick_fn fn, void *ctx)
@@ -3417,6 +3639,62 @@ static int backup_progress(void *p)
         s->backup_tick(s->backup_tick_ctx);
     }
     return 0;
+}
+
+/* V4-397 (F636): fsync the backup's parent directory so the directory entry
+ * is durable after VACUUM INTO completes. Ignores EINVAL/ENOTSUP/EROFS. */
+static int backup_fsync_parent_dir(const char *path)
+{
+    if (path == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    const char *slash = strrchr(path, '/');
+    char *dir = NULL;
+    const char *d = ".";
+    if (slash != NULL) {
+        if (slash == path) {
+            d = "/";
+        } else {
+            const size_t n = (size_t)(slash - path);
+            dir = malloc(n + 1u);
+            if (dir == NULL) {
+                return -1;
+            }
+            memcpy(dir, path, n);
+            dir[n] = '\0';
+            d = dir;
+        }
+    }
+    const int dfd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK);
+    const int open_errno = errno;
+    free(dir);
+    if (dfd < 0) {
+        errno = open_errno;
+        return -1;
+    }
+    int rc = 0;
+    int saved = 0;
+    const int fault_err = store_dirsync_fault_take();
+    const int fs_rc = (fault_err != 0) ? (errno = fault_err, -1) : fsync(dfd);
+    if (fs_rc != 0) {
+        if (errno != EINVAL && errno != ENOTSUP && errno != EROFS
+#if defined(EOPNOTSUPP) && EOPNOTSUPP != ENOTSUP
+            && errno != EOPNOTSUPP
+#endif
+        ) {
+            saved = errno;
+            rc = -1;
+        }
+    }
+    if (close(dfd) != 0 && rc == 0) {
+        saved = errno;
+        rc = -1;
+    }
+    if (rc != 0) {
+        errno = saved;
+    }
+    return rc;
 }
 
 store_status_t store_backup(store_t *s, const char *dest_path)
@@ -3478,6 +3756,9 @@ store_status_t store_backup(store_t *s, const char *dest_path)
         r = STORE_ERR_IO;
     }
     (void)close(fd);
+    if (r == STORE_OK && backup_fsync_parent_dir(dest_path) != 0) {
+        r = STORE_ERR_IO;
+    }
     /* A failed backup leaves nothing behind. The file is this call's own:
      * O_EXCL created it above, so nothing else's is removed. */
     if (r != STORE_OK && ours) {

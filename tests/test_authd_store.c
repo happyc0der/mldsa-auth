@@ -38,6 +38,84 @@ void store_fault_arm_commit(int n_commits); /* test-only: fail the n-th COMMIT, 
 int store_fault_arm_commit_left(void);      /* -1 once that fault has fired */
 typedef void (*store_backup_observer_t)(const char *dest_path);
 void store_fault_arm_backup_observer(store_backup_observer_t fn); /* test-only (V4-59) */
+void store_fault_arm_dirsync(int err); /* test-only (V4-397, F636) */
+
+/* V4-397 (F872, F908): callback collectors for paging and audit-detail checks. */
+typedef struct {
+    size_t count;
+    char   last_id[STORE_ID_MAX + 1u];
+    size_t last_len;
+    int    ordered;
+    int    saw_revoked;
+} pg_list_t;
+
+static int pg_on_user(void *ctx, const uint8_t *uid, size_t ulen,
+                      store_role_t role, const char *status, int64_t created_at)
+{
+    (void)role; (void)status; (void)created_at;
+    pg_list_t *p = (pg_list_t *)ctx;
+    if (p->count > 0u) {
+        const size_t mn = (p->last_len < ulen) ? p->last_len : ulen;
+        const int cmp = memcmp(p->last_id, uid, mn);
+        if (cmp > 0 || (cmp == 0 && p->last_len >= ulen)) { p->ordered = 0; }
+    }
+    if (ulen <= STORE_ID_MAX) {
+        memcpy(p->last_id, uid, ulen);
+        p->last_id[ulen] = '\0';
+        p->last_len = ulen;
+    }
+    p->count++;
+    return 0;
+}
+
+static int pg_on_device(void *ctx, const uint8_t *h, size_t hl,
+                        const uint8_t *label, size_t ll, const char *status,
+                        int64_t enrolled_at, int64_t last_seen,
+                        const uint8_t *fp, size_t fl)
+{
+    (void)label; (void)ll; (void)enrolled_at; (void)last_seen; (void)fp; (void)fl;
+    pg_list_t *p = (pg_list_t *)ctx;
+    if (status != NULL && strcmp(status, "revoked") == 0) { p->saw_revoked = 1; }
+    if (p->count > 0u) {
+        const size_t mn = (p->last_len < hl) ? p->last_len : hl;
+        const int cmp = memcmp(p->last_id, h, mn);
+        if (cmp > 0 || (cmp == 0 && p->last_len >= hl)) { p->ordered = 0; }
+    }
+    if (hl <= STORE_ID_MAX) {
+        memcpy(p->last_id, h, hl);
+        p->last_id[hl] = '\0';
+        p->last_len = hl;
+    }
+    p->count++;
+    return 0;
+}
+
+typedef struct {
+    size_t  count;
+    int64_t last_seq;
+    int     ordered;
+    char    last_event[64];
+    char    first_detail[128];
+    char    last_detail[128];
+} pg_audit_t;
+
+static int pg_on_audit(void *ctx, int64_t seq, int64_t at, const char *event,
+                       const uint8_t *uid, size_t ul, const uint8_t *h, size_t hl,
+                       const char *detail)
+{
+    (void)at; (void)uid; (void)ul; (void)h; (void)hl;
+    pg_audit_t *p = (pg_audit_t *)ctx;
+    if (p->count == 0u) {
+        (void)snprintf(p->first_detail, sizeof p->first_detail, "%s", detail ? detail : "");
+    } else if (seq <= p->last_seq) {
+        p->ordered = 0;
+    }
+    p->last_seq = seq;
+    (void)snprintf(p->last_event, sizeof p->last_event, "%s", event ? event : "");
+    (void)snprintf(p->last_detail, sizeof p->last_detail, "%s", detail ? detail : "");
+    p->count++;
+    return 0;
+}
 
 /* V4-59: what the backup's file looked like the moment VACUUM INTO finished. */
 static int g_bk_seen = 0;
@@ -2895,6 +2973,118 @@ int main(void)
               "rotcount: 0 when all superseded keys are at or before since_unix (F644)");
         CHECK(store_count_recent_rotations(NULL, H1, sizeof H1 - 1u, 0, &cnt) == STORE_ERR_ARG,
               "rotcount: NULL store refused");
+        store_close(s);
+    }
+
+    /* V4-397 (F636): store_backup parent directory sync failure handling. */
+    {
+        char p[600], bk1[640], bk2[640];
+        snprintf(p, sizeof p, "%s/dirsync397.sqlite3", g_dir);
+        snprintf(bk1, sizeof bk1, "%s/dirsync397.bak1", g_dir);
+        snprintf(bk2, sizeof bk2, "%s/dirsync397.bak2", g_dir);
+        (void)unlink(p); (void)unlink(bk1); (void)unlink(bk2);
+        store_t *s = NULL;
+        CHECK(store_open(p, KEK, &s) == STORE_OK, "v397 dirsync: store open");
+        store_fault_arm_dirsync(EIO);
+        CHECK(store_backup(s, bk1) == STORE_ERR_IO && access(bk1, F_OK) != 0,
+              "v397 dirsync: store_backup fails STORE_ERR_IO and removes backup on EIO (F636)");
+        store_fault_arm_dirsync(ENOTSUP);
+        CHECK(store_backup(s, bk2) == STORE_OK && access(bk2, F_OK) == 0,
+              "v397 dirsync: store_backup succeeds and keeps backup on ENOTSUP (F636)");
+        store_fault_arm_dirsync(0);
+        store_close(s);
+    }
+
+    /* V4-397 (F872, F908): keyset pagination and socket:reason audit detail. */
+    {
+        char p[600];
+        snprintf(p, sizeof p, "%s/page397.sqlite3", g_dir);
+        (void)unlink(p);
+        store_t *s = NULL;
+        CHECK(store_open(p, KEK, &s) == STORE_OK, "v397 page: store open");
+
+        /* Insert 26 users and 26 devices on u00 (revoke d00). */
+        uint8_t pk[STORE_PK_BYTES];
+        int add_ok = 1;
+        for (int i = 0; i < 26; i++) {
+            char ub[16];
+            snprintf(ub, sizeof ub, "u%02d", i);
+            if (store_add_user(s, (const uint8_t *)ub, 3u, STORE_ROLE_USER) != STORE_OK) { add_ok = 0; }
+        }
+        for (int i = 0; i < 26; i++) {
+            char hb[16];
+            snprintf(hb, sizeof hb, "d%02d", i);
+            memset(pk, (unsigned char)(i + 1), sizeof pk);
+            if (store_enroll_device(s, (const uint8_t *)hb, 3u, (const uint8_t *)"u00", 3u,
+                                    pk, "site", "test", NULL, 0) != STORE_OK) { add_ok = 0; }
+        }
+        const uint8_t long_r[120] =
+            "bad=reason with\nnewline 01234567890123456789012345678901234567890123456789012345678901234567890123456789";
+        CHECK(add_ok && store_revoke_device(s, (const uint8_t *)"d00", 3u, "admin.sock",
+                                            long_r, strlen((const char *)long_r)) == STORE_OK,
+              "v397 page: seeded 26 users, 26 devices, 1 revoked");
+
+        pg_list_t pu1 = { 0, {0}, 0, 1, 0 }, pu2 = { 0, {0}, 0, 1, 0 };
+        int m1 = 0, m2 = 0;
+        CHECK(store_list_users_after(s, NULL, 0u, 24u, pg_on_user, &pu1, &m1) == STORE_OK &&
+              pu1.count == 24u && pu1.ordered && m1 == 1 &&
+              store_list_users_after(s, (const uint8_t *)pu1.last_id, pu1.last_len, 24u,
+                                     pg_on_user, &pu2, &m2) == STORE_OK &&
+              pu2.count == 2u && pu2.ordered && m2 == 0,
+              "v397 page: store_list_users_after walks >24 users in user_id ASC with has_more (F872)");
+
+        pg_list_t pd1 = { 0, {0}, 0, 1, 0 }, pd2 = { 0, {0}, 0, 1, 0 };
+        int dm1 = 0, dm2 = 0;
+        CHECK(store_list_devices_after(s, (const uint8_t *)"u00", 3u, NULL, 0u, 1, 24u,
+                                       pg_on_device, &pd1, &dm1) == STORE_OK &&
+              pd1.count == 24u && pd1.ordered && !pd1.saw_revoked && dm1 == 1 &&
+              store_list_devices_after(s, (const uint8_t *)"u00", 3u,
+                                       (const uint8_t *)pd1.last_id, pd1.last_len, 1, 24u,
+                                       pg_on_device, &pd2, &dm2) == STORE_OK &&
+              pd2.count == 1u && pd2.ordered && !pd2.saw_revoked && dm2 == 0,
+              "v397 page: store_list_devices_after active_only filters revoked and walks handle ASC (F872)");
+
+        /* 26 user-add + 26 device-enroll + 1 device-revoke = 53 audit rows. */
+        pg_audit_t pa1 = { 0, 0, 1, {0}, {0}, {0} }, pa2 = { 0, 0, 1, {0}, {0}, {0} },
+                   pa3 = { 0, 0, 1, {0}, {0}, {0} };
+        int am1 = 0, am2 = 0, am3 = 0;
+        CHECK(store_audit_after(s, 0, 24u, pg_on_audit, &pa1, &am1) == STORE_OK &&
+              pa1.count == 24u && pa1.ordered && am1 == 1 && pa1.last_seq == 24 &&
+              store_audit_after(s, pa1.last_seq, 24u, pg_on_audit, &pa2, &am2) == STORE_OK &&
+              pa2.count == 24u && pa2.ordered && am2 == 1 && pa2.last_seq == 48 &&
+              store_audit_after(s, pa2.last_seq, 24u, pg_on_audit, &pa3, &am3) == STORE_OK &&
+              pa3.count == 5u && pa3.ordered && am3 == 0 && pa3.last_seq == 53,
+              "v397 page: store_audit_after walks >24 rows in seq ASC with after_seq=0 (F872)");
+
+        const int detail_ok = (strcmp(pa3.last_event, "device-revoke") == 0 &&
+            strncmp(pa3.last_detail, "admin.sock:bad.reason.with.newline.", 35u) == 0 &&
+            strchr(pa3.last_detail, '=') == NULL &&
+            strchr(pa3.last_detail, ' ') == NULL &&
+            strchr(pa3.last_detail, '\n') == NULL &&
+            strlen(pa3.last_detail) == 96u);
+        pg_audit_t pa4 = { 0, 0, 1, {0}, {0}, {0} };
+        int am4 = 0;
+        CHECK(detail_ok &&
+              store_disable_user(s, (const uint8_t *)"u01", 3u, "site.sock", NULL, 0u) == STORE_OK &&
+              store_enable_user(s, (const uint8_t *)"u01", 3u, "admin.sock") == STORE_OK &&
+              store_audit_after(s, pa3.last_seq, 24u, pg_on_audit, &pa4, &am4) == STORE_OK &&
+              pa4.count == 2u && am4 == 0 &&
+              strcmp(pa4.first_detail, "site.sock") == 0 &&
+              strcmp(pa4.last_detail, "admin.sock") == 0 &&
+              store_audit_verify(s) == STORE_OK,
+              "v397 audit: revoke/disable/enable format socket:sanitized-reason capped at 96 (F908)");
+
+        /* Also exercise after_handle_len > 0 && active_only == 1 with a revoked
+         * device past the cursor (d25 revoked; query after d23 -> only d24). */
+        pg_list_t pd3 = { 0, {0}, 0, 1, 0 };
+        int dm3 = 0;
+        CHECK(store_revoke_device(s, (const uint8_t *)"d25", 3u, "admin.sock", NULL, 0u) == STORE_OK &&
+              store_list_devices_after(s, (const uint8_t *)"u00", 3u,
+                                       (const uint8_t *)"d23", 3u, 1, 24u,
+                                       pg_on_device, &pd3, &dm3) == STORE_OK &&
+              pd3.count == 1u && pd3.ordered && !pd3.saw_revoked && dm3 == 0 &&
+              pd3.last_len == 3u && memcmp(pd3.last_id, "d24", 3u) == 0,
+              "v397 page: store_list_devices_after with cursor and active_only skips revoked past cursor (F872)");
         store_close(s);
     }
 

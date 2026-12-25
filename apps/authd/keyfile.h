@@ -240,7 +240,8 @@ keyfile_status_t keyfile_displace(const char *path, char *aside, size_t aside_ca
 /* Sync the parent directory of `path` (opened O_RDONLY | O_DIRECTORY |
  * O_CLOEXEC | O_NONBLOCK). Returns 0 on success (or when the filesystem
  * reports EINVAL/ENOTSUP/EROFS for directory fsync), -1 otherwise with errno
- * preserved. */
+ * preserved. On macOS, fsync(2) does not guarantee platter flush
+ * (F_FULLFSYNC does); see spec §12. */
 int keyfile_fsync_parent_dir(const char *path);
 
 /* V4-373 (F839, F843): write the sealed envelope `buf` at `path`, whatever

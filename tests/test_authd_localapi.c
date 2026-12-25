@@ -3362,7 +3362,7 @@ static void test_spec_clauses_v262(void)
     CHECK(h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 && starts(resp, "OK"), "audit: two codes issued");
     CHECK(h_local_cmd(&d, adm, "AUDIT-TAIL n=1", resp, sizeof resp) == 0 && strstr(resp, " detail=issued-2\n") != NULL,
           "audit: a recovery issue's detail is one word, issued-2 (F396)");
-    CHECK(h_local_cmd(&d, adm, "AUDIT-TAIL n=20", resp, sizeof resp) == 0 && strstr(resp, " detail=two.words.x\n") != NULL &&
+    CHECK(h_local_cmd(&d, adm, "AUDIT-TAIL n=20", resp, sizeof resp) == 0 && strstr(resp, " detail=two.words.x:r\n") != NULL &&
           audit_lines_are_words(resp) >= 5,
           "audit: every token of every AUDIT line is key=value, a detail of two words and an '=' included (F396)");
 
@@ -3682,6 +3682,119 @@ static void test_recovery_kdf_failure(void)
     h_stop(&d);
 }
 
+/* V4-397 (F872, F908, F398): keyset pagination, socket:reason audit detail,
+ * and byte-identical via=signup retry returning ERR code=user-exists. */
+static void test_v397_paging_audit_signup(void)
+{
+    h_daemon_t d;
+    CHECK(h_start(&d, g_dir, "v397.sqlite3", 1) == 0, "v397: daemon starts");
+    int fd = h_dial_unix(d.site_path), adm = h_dial_unix(d.admin_path);
+    CHECK(fd >= 0 && adm >= 0, "v397: connect to site.sock and admin.sock");
+
+    uint8_t pk[STORE_PK_BYTES];
+    int seeded = 1;
+    for (int i = 0; i < 25; i++) {
+        char ub[16];
+        snprintf(ub, sizeof ub, "pu%02d", i);
+        if (store_add_user(d.store, (const uint8_t *)ub, 4u, STORE_ROLE_USER) != STORE_OK) { seeded = 0; }
+    }
+    for (int i = 0; i < 25; i++) {
+        char hb[16];
+        snprintf(hb, sizeof hb, "pd%02d", i);
+        memset(pk, (unsigned char)(i + 0x40), sizeof pk);
+        if (store_enroll_device(d.store, (const uint8_t *)hb, 4u, (const uint8_t *)"pu00", 4u,
+                                pk, "site", "test", NULL, 0) != STORE_OK) { seeded = 0; }
+    }
+    CHECK(seeded, "v397: seeded 25 users and 25 devices");
+
+    char resp[16384], req[512];
+    /* F872: LIST-USERS legacy -> too-many; paged -> 24 + 1. */
+    const int u_legacy_tm = (h_local_cmd(&d, adm, "LIST-USERS", resp, sizeof resp) == 0 &&
+                             starts(resp, "ERR code=too-many"));
+    const int u_p1 = (h_local_cmd(&d, adm, "LIST-USERS after=", resp, sizeof resp) == 0 &&
+                      starts(resp, "OK count=24 more=1\n"));
+    char last_u[32] = {0};
+    const char *lu = strstr(resp, "USER user=");
+    while (lu != NULL) {
+        const char *nx = strstr(lu + 10, "USER user=");
+        if (nx == NULL) {
+            const char *sp = strchr(lu + 10, ' ');
+            if (sp != NULL && (size_t)(sp - (lu + 10)) < sizeof last_u) {
+                memcpy(last_u, lu + 10, (size_t)(sp - (lu + 10)));
+                last_u[sp - (lu + 10)] = '\0';
+            }
+        }
+        lu = nx;
+    }
+    snprintf(req, sizeof req, "LIST-USERS after=%s", last_u);
+    const int u_p2 = (last_u[0] != '\0' && h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 &&
+                      starts(resp, "OK count=1 more=0\n"));
+    CHECK(u_legacy_tm && u_p1 && u_p2,
+          "v397 page: LIST-USERS legacy returns too-many at 25 users; after= pages 24+1 (F872)");
+
+    /* F908: revoke pd00 via site.sock with reason containing '=' and space. */
+    char h0[16], rh[64], u0h[16];
+    hx(h0, sizeof h0, (const uint8_t *)"pd00", 4u);
+    hx(u0h, sizeof u0h, (const uint8_t *)"pu00", 4u);
+    hx(rh, sizeof rh, (const uint8_t *)"lost=it now", 11u);
+    snprintf(req, sizeof req, "REVOKE-DEVICE handle=%s reason=%s", h0, rh);
+    const int rev_site = (h_local_cmd(&d, fd, req, resp, sizeof resp) == 0 && starts(resp, "OK\n"));
+    char h1[16];
+    hx(h1, sizeof h1, (const uint8_t *)"pd01", 4u);
+    snprintf(req, sizeof req, "REVOKE-DEVICE handle=%s reason=%s", h1, rh);
+    const int rev_adm = (h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 && starts(resp, "OK\n"));
+
+    /* F872: LIST-DEVICES active=1 filters the 2 revoked rows (23 active, more=0); active=0 malformed. */
+    snprintf(req, sizeof req, "LIST-DEVICES user=%s active=1", u0h);
+    const int d_act = (h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 &&
+                       starts(resp, "OK count=23 more=0\n") &&
+                       strstr(resp, " status=revoked ") == NULL);
+    snprintf(req, sizeof req, "LIST-DEVICES user=%s active=0", u0h);
+    const int d_bad = (h_local_cmd(&d, adm, req, resp, sizeof resp) == 0 &&
+                       starts(resp, "ERR code=malformed"));
+    CHECK(d_act && d_bad,
+          "v397 page: LIST-DEVICES active=1 filters revoked; malformed active=0 rejected (F872)");
+
+    /* F872: AUDIT-TAIL after=0 walks 52 rows (25 user-add + 25 device-enroll +
+     * 2 device-revoke: 24 + 24 + 4); after=01 and after= rejected. */
+    const int a_p1 = (h_local_cmd(&d, adm, "AUDIT-TAIL n=24 after=0", resp, sizeof resp) == 0 &&
+                      starts(resp, "OK count=24 more=1\n"));
+    const int a_p2 = (h_local_cmd(&d, adm, "AUDIT-TAIL n=24 after=24", resp, sizeof resp) == 0 &&
+                      starts(resp, "OK count=24 more=1\n"));
+    const int a_p3 = (h_local_cmd(&d, adm, "AUDIT-TAIL n=24 after=48", resp, sizeof resp) == 0 &&
+                      starts(resp, "OK count=4 more=0\n"));
+    const int a_site = (strstr(resp, " detail=site.sock:lost.it.now\n") != NULL);
+    const int a_adm = (strstr(resp, " detail=admin.sock:lost.it.now\n") != NULL);
+    const int a_bad1 = (h_local_cmd(&d, adm, "AUDIT-TAIL n=5 after=01", resp, sizeof resp) == 0 &&
+                        starts(resp, "ERR code=malformed"));
+    const int a_bad2 = (h_local_cmd(&d, adm, "AUDIT-TAIL n=5 after=", resp, sizeof resp) == 0 &&
+                        starts(resp, "ERR code=malformed"));
+    CHECK(a_p1 && a_p2 && a_p3 && a_bad1 && a_bad2,
+          "v397 page: AUDIT-TAIL after=0 walks >24 rows; after=01 and empty rejected (F872)");
+    CHECK(rev_site && rev_adm && a_site && a_adm && store_audit_verify(d.store) == STORE_OK,
+          "v397 audit: admin.sock and site.sock + sanitized reason recorded under MAC chain (F908)");
+
+    /* F398: byte-identical via=signup retry returns ERR code=user-exists. */
+    mldsa_keypair_t kp;
+    CHECK(mldsa_keypair_generate(&kp) == 0, "v397 signup: keygen");
+    static const uint8_t SU[] = "s398u", SH[] = "s398h";
+    char suh[16], shh[16], pkh[STORE_PK_BYTES * 2u + 1u];
+    hx(suh, sizeof suh, SU, 5u);
+    hx(shh, sizeof shh, SH, 5u);
+    hx(pkh, sizeof pkh, kp.public_key, STORE_PK_BYTES);
+    char sreq[STORE_PK_BYTES * 2u + 128u];
+    snprintf(sreq, sizeof sreq, "ENROLL user=%s handle=%s pk=%s via=signup", suh, shh, pkh);
+    const int first_ok = (h_local_cmd(&d, fd, sreq, resp, sizeof resp) == 0 && starts(resp, "OK fp="));
+    const int retry_exists = (h_local_cmd(&d, fd, sreq, resp, sizeof resp) == 0 &&
+                              starts(resp, "ERR code=user-exists"));
+    CHECK(first_ok && retry_exists,
+          "v397 signup: byte-identical via=signup retry returns ERR code=user-exists (F398)");
+    mldsa_keypair_free(&kp);
+
+    (void)close(fd); (void)close(adm);
+    h_stop(&d);
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -3736,6 +3849,7 @@ int main(void)
     test_spec_clauses_v285();
     test_list_words_v380();
     test_recovery_params_v299();
+    test_v397_paging_audit_signup();
 
     { char cmd[512]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
       if (system(cmd) != 0) { /* best-effort cleanup */ } }

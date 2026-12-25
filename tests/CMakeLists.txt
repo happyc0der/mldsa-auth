@@ -173,10 +173,14 @@ add_test(NAME test_net COMMAND test_net)
 # which load cannot break.
 set_tests_properties(test_net PROPERTIES RUN_SERIAL TRUE)
 
-add_executable(test_authd_keyfile test_authd_keyfile.c)
+# V4-397 (F585): compile keyfile.c ITSELF with MLDSA_KEYFILE_FAULT_HOOK so
+# directory-sync failure paths can be exercised; shipped libmldsa_client.a is
+# compiled without the hook and checked by tools/check_store_fault_hook.sh.
+add_executable(test_authd_keyfile test_authd_keyfile.c ${PROJECT_SOURCE_DIR}/apps/authd/keyfile.c)
+target_include_directories(test_authd_keyfile PRIVATE ${PROJECT_SOURCE_DIR}/apps/authd)
 target_link_libraries(test_authd_keyfile PRIVATE mldsa_authd)
 target_compile_options(test_authd_keyfile PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
-target_compile_definitions(test_authd_keyfile PRIVATE ${MLDSA_HARDENING_DEFS})
+target_compile_definitions(test_authd_keyfile PRIVATE ${MLDSA_HARDENING_DEFS} MLDSA_KEYFILE_FAULT_HOOK=1)
 target_link_options(test_authd_keyfile PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
 add_test(NAME test_authd_keyfile COMMAND test_authd_keyfile)
 

@@ -78,10 +78,24 @@ static keyfile_status_t derive_key(uint8_t *key, const char *pass, size_t pass_l
     return KEYFILE_OK;
 }
 
-/* Atomic publish: temp file with O_EXCL, fsync, link() to the final name, then
- * fsync the directory -- the demo_keys.c idiom, so the envelope is never
- * written in place and never clobbers. */
-/* fsync the directory so a new or renamed entry is durable. */
+/* Test-only directory-sync fault hook (V4-397, F585): compiled in ONLY when
+ * MLDSA_KEYFILE_FAULT_HOOK is defined (test_authd_keyfile only). Names keep
+ * "keyfile_fault_arm" so tools/check_store_fault_hook.sh asserts their
+ * absence from all shipped libraries and executables. */
+#ifdef MLDSA_KEYFILE_FAULT_HOOK
+static int g_keyfile_dirsync_fault = 0;
+void keyfile_fault_arm_dirsync(int err);
+void keyfile_fault_arm_dirsync(int err) { g_keyfile_dirsync_fault = err; }
+static int keyfile_dirsync_fault_take(void) {
+    const int e = g_keyfile_dirsync_fault;
+    g_keyfile_dirsync_fault = 0;
+    return e;
+}
+#else
+#define keyfile_dirsync_fault_take() (0)
+#endif
+
+/* fsync the parent directory so a new or renamed entry is durable. */
 int keyfile_fsync_parent_dir(const char *path) {
     if (path == NULL) {
         errno = EINVAL;
@@ -101,8 +115,14 @@ int keyfile_fsync_parent_dir(const char *path) {
     }
     int rc = 0;
     int saved = 0;
-    if (fsync(dfd) != 0) {
-        if (errno != EINVAL && errno != ENOTSUP && errno != EROFS) {
+    const int fault_err = keyfile_dirsync_fault_take();
+    const int fs_rc = (fault_err != 0) ? (errno = fault_err, -1) : fsync(dfd);
+    if (fs_rc != 0) {
+        if (errno != EINVAL && errno != ENOTSUP && errno != EROFS
+#if defined(EOPNOTSUPP) && EOPNOTSUPP != ENOTSUP
+            && errno != EOPNOTSUPP
+#endif
+        ) {
             saved = errno;
             rc = -1;
         }
@@ -159,8 +179,14 @@ static keyfile_status_t publish_how(const char *path, const uint8_t *buf, size_t
         if (link(tmp, path) != 0) { r = (errno == EEXIST) ? KEYFILE_ERR_EXISTS : KEYFILE_ERR_IO; }
     }
     (void)unlink(tmp);
-    if (r == KEYFILE_OK) {
-        fsync_parent_dir(path);
+    /* V4-397 (F585): report a real directory-sync failure. Only unlink when
+     * !over (a fresh link we just created); never unlink when over == 1,
+     * which replaces an existing file. */
+    if (r == KEYFILE_OK && keyfile_fsync_parent_dir(path) != 0) {
+        if (!over) {
+            (void)unlink(path);
+        }
+        r = KEYFILE_ERR_IO;
     }
     return r;
 }
@@ -815,7 +841,9 @@ keyfile_status_t keyfile_promote_expect(const char *from, const char *to,
         if (unlink(from) != 0) {
             return KEYFILE_ERR_IO;
         }
-        fsync_parent_dir(to);
+        if (keyfile_fsync_parent_dir(to) != 0) {
+            return KEYFILE_ERR_IO;
+        }
         return KEYFILE_OK;
     }
 
@@ -830,6 +858,8 @@ keyfile_status_t keyfile_promote_expect(const char *from, const char *to,
     if (rename(from, to) != 0) {
         return KEYFILE_ERR_IO;
     }
-    fsync_parent_dir(to);
+    if (keyfile_fsync_parent_dir(to) != 0) {
+        return KEYFILE_ERR_IO;
+    }
     return KEYFILE_OK;
 }

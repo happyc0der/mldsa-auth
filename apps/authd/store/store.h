@@ -293,6 +293,14 @@ store_status_t store_sweep(store_t *s, int64_t now, store_sweep_counts_t *counts
 typedef int (*store_user_fn)(void *ctx, const uint8_t *user_id, size_t user_id_len,
                              store_role_t role, const char *status, int64_t created_at);
 store_status_t store_list_users(const store_t *s, store_user_fn fn, void *ctx);
+/* V4-397 (F872): keyset-paginated user listing ordered strictly by user_id ASC.
+ * `after_user` NULL (with len 0) starts from the beginning; otherwise rows with
+ * user_id > after_user are returned. Fetches up to `limit` rows; *has_more_out
+ * (if non-NULL) is set to 1 when another row exists past `limit`, else 0. */
+store_status_t store_list_users_after(const store_t *s,
+                                      const uint8_t *after_user, size_t after_user_len,
+                                      size_t limit, store_user_fn fn, void *ctx,
+                                      int *has_more_out);
 
 typedef int (*store_device_fn)(void *ctx, const uint8_t *handle, size_t handle_len,
                                const uint8_t *label, size_t label_len, const char *status,
@@ -300,12 +308,25 @@ typedef int (*store_device_fn)(void *ctx, const uint8_t *handle, size_t handle_l
                                const uint8_t *pk_fp, size_t pk_fp_len);
 store_status_t store_list_devices(const store_t *s, const uint8_t *user_id, size_t user_id_len,
                                   store_device_fn fn, void *ctx);
+/* V4-397 (F872): keyset-paginated device listing ordered strictly by handle ASC.
+ * `after_handle` NULL (with len 0) starts from the beginning; when `active_only`
+ * is non-zero, only rows with status='active' are returned. */
+store_status_t store_list_devices_after(const store_t *s,
+                                        const uint8_t *user_id, size_t user_id_len,
+                                        const uint8_t *after_handle, size_t after_handle_len,
+                                        int active_only, size_t limit,
+                                        store_device_fn fn, void *ctx,
+                                        int *has_more_out);
 
 typedef int (*store_audit_fn)(void *ctx, int64_t seq, int64_t at, const char *event,
                               const uint8_t *user_id, size_t user_id_len,
                               const uint8_t *handle, size_t handle_len, const char *detail);
 /* The LAST `n` rows, oldest-first within that window. */
 store_status_t store_audit_tail(const store_t *s, size_t n, store_audit_fn fn, void *ctx);
+/* V4-397 (F872): keyset-paginated audit listing WHERE seq > after_seq ORDER BY
+ * seq ASC LIMIT limit. `after_seq == 0` starts from the earliest row (seq 1). */
+store_status_t store_audit_after(const store_t *s, int64_t after_seq, size_t limit,
+                                 store_audit_fn fn, void *ctx, int *has_more_out);
 
 /* --- login codes ------------------------------------------------------- */
 store_status_t store_add_login_code(store_t *s, const uint8_t code_hash[STORE_HASH_BYTES],

@@ -1558,9 +1558,9 @@ static void admin_usage(const char *prog)
             "  %s revoke-device   --socket S --handle H --reason TEXT\n"
             "  %s recovery-issue  --socket S --user ID --count N   (1..16; the codes are\n"
             "                     printed once, and replace the ones the user had)\n"
-            "  %s list-users      --socket S\n"
-            "  %s list-devices    --socket S --user ID\n"
-            "  %s audit-tail      --socket S --n N        (1..24)\n"
+            "  %s list-users      --socket S [--after ID] [--all]\n"
+            "  %s list-devices    --socket S --user ID [--active] [--after H] [--all]\n"
+            "  %s audit-tail      --socket S [--n N] [--after SEQ] [--all]  (n: 1..24)\n"
             "  %s backup          --socket S --path /absolute/destination\n"
             "  %s audit-verify    --store DB --key server.ek --passphrase-file PATH\n"
             "                     --server-id ID              (offline; no daemon needed)\n"
@@ -1580,6 +1580,198 @@ static void admin_usage(const char *prog)
             prog);
 }
 
+/* V4-397 (F872): valueless flags that take no argument in admin_dispatch. */
+static int flag_is_valueless(const char *sub, const char *flag)
+{
+    if (strcmp(sub, "enroll-device") == 0) { return strcmp(flag, "--create") == 0; }
+    if (strcmp(sub, "list-users") == 0)    { return strcmp(flag, "--all") == 0; }
+    if (strcmp(sub, "list-devices") == 0)  { return strcmp(flag, "--all") == 0 || strcmp(flag, "--active") == 0; }
+    if (strcmp(sub, "audit-tail") == 0)    { return strcmp(flag, "--all") == 0; }
+    return 0;
+}
+
+/* Parse `more=0|1` from the first line of a paged list reply.
+ * Returns 1 if more=1, 0 if more=0, -1 if absent/malformed. */
+static int reply_more_flag(const char *resp)
+{
+    const char *nl = strchr(resp, '\n');
+    if (nl == NULL) { return -1; }
+    const char *p = strstr(resp, " more=");
+    if (p == NULL || p >= nl) { return -1; }
+    p += 6;
+    if (p + 1 == nl && (*p == '0' || *p == '1')) {
+        return (*p == '1') ? 1 : 0;
+    }
+    return -1;
+}
+
+/* Extract the value of `key` (following `line_prefix`) from the LAST matching
+ * item line in `resp`, up to the next space or newline. Returns 0 on success. */
+static int reply_last_cursor(const char *resp, const char *line_prefix, size_t prefix_len,
+                             char *out, size_t out_cap)
+{
+    const char *last = NULL;
+    for (const char *p = resp; *p != '\0'; ) {
+        if (strncmp(p, line_prefix, prefix_len) == 0) {
+            last = p + prefix_len;
+        }
+        const char *nl = strchr(p, '\n');
+        if (nl == NULL) { break; }
+        p = nl + 1;
+    }
+    if (last == NULL) { return -1; }
+    size_t n = 0;
+    while (last[n] != '\0' && last[n] != ' ' && last[n] != '\n') {
+        if (n + 1u >= out_cap) { return -1; }
+        out[n] = last[n];
+        n++;
+    }
+    if (n == 0u) { return -1; }
+    out[n] = '\0';
+    return 0;
+}
+
+/* Strict non-negative decimal integer without leading zeros on multi-digit
+ * values (F395: "0" ok, "01" rejected). */
+static int cli_parse_seq(const char *s, uint64_t *out)
+{
+    if (s == NULL || s[0] == '\0') { return -1; }
+    if (s[0] == '0' && s[1] != '\0') { return -1; }
+    return demo_parse_u64(s, 0u, (uint64_t)INT64_MAX, out);
+}
+
+/* Runs one or more keyset-paginated list commands, printing each page reply
+ * verbatim to stdout. `mode`: 0=LIST-USERS, 1=LIST-DEVICES, 2=AUDIT-TAIL. */
+static int cmd_list_paged(const char *prog, const char *sub, const char *sock,
+                          int mode, const char *user, int active,
+                          uint64_t n_val, const char *after_init, int walk_all)
+{
+    const char *cmd = (mode == 0) ? "LIST-USERS"
+                    : (mode == 1) ? "LIST-DEVICES"
+                                  : "AUDIT-TAIL";
+    const char *line_prefix = (mode == 0) ? "USER user="
+                            : (mode == 1) ? "DEVICE handle="
+                                          : "AUDIT seq=";
+    const size_t prefix_len = strlen(line_prefix);
+
+    char user_hex[2u * AUTHD_CLI_ID_MAX + 1u];
+    user_hex[0] = '\0';
+    if (mode == 1) {
+        if (cli_id_in_bounds(user) == 0) {
+            fprintf(stderr, "%s %s: --user is 1 to %u bytes of printable ASCII\n",
+                    prog, sub, (unsigned)AUTHD_CLI_ID_MAX);
+            return EX_USAGE;
+        }
+        hexify(user_hex, user, strlen(user));
+    }
+
+    char cursor[2u * AUTHD_CLI_ID_MAX + 1u];
+    cursor[0] = '\0';
+    uint64_t seq_cursor = 0;
+    if (mode == 2) {
+        if (after_init != NULL) {
+            if (cli_parse_seq(after_init, &seq_cursor) != 0) {
+                fprintf(stderr, "%s %s: --after must be a non-negative integer (no leading zeros)\n",
+                        prog, sub);
+                return EX_USAGE;
+            }
+        }
+        (void)snprintf(cursor, sizeof cursor, "%llu", (unsigned long long)seq_cursor);
+    } else if (after_init != NULL && after_init[0] != '\0') {
+        if (!cli_id_in_bounds(after_init)) {
+            fprintf(stderr, "%s %s: --after is 1 to %u bytes of printable ASCII\n",
+                    prog, sub, (unsigned)AUTHD_CLI_ID_MAX);
+            return EX_USAGE;
+        }
+        hexify(cursor, after_init, strlen(after_init));
+    }
+
+    static char resp[LOCALCLI_RESP_MAX + 1u];
+    for (;;) {
+        char args[AUTHD_LINE_MAX];
+        int an;
+        if (mode == 0) {
+            an = snprintf(args, sizeof args, "after=%s", cursor);
+        } else if (mode == 1) {
+            an = snprintf(args, sizeof args, "user=%s%s after=%s",
+                          user_hex, active ? " active=1" : "", cursor);
+        } else {
+            an = snprintf(args, sizeof args, "n=%llu after=%s",
+                          (unsigned long long)n_val, cursor);
+        }
+        if (an < 0 || (size_t)an >= sizeof args) {
+            fprintf(stderr, "%s %s: arguments too long\n", prog, sub);
+            return EX_USAGE;
+        }
+        size_t len = 0;
+        const localcli_status_t st = localcli_call(sock, cmd, args, authd_cli_timeout_ms(cmd),
+                                                   resp, sizeof resp, &len);
+        if (st != LOCALCLI_OK) {
+            fprintf(stderr, "%s %s: %s: %s\n", prog, sub, sock, localcli_status_name(st));
+            return EX_FAIL;
+        }
+        char code[64];
+        if (localcli_error_code(resp, code, sizeof code)) {
+            fprintf(stderr, "%s %s: refused: %s\n", prog, sub, code);
+            return EX_FAIL;
+        }
+        if (localcli_reply_ok(resp) == 0) {
+            fprintf(stderr, "%s %s: the reply is not one this protocol has (neither OK nor ERR code=); "
+                            "check that --socket names mldsa-authd's admin socket\n", prog, sub);
+            return EX_FAIL;
+        }
+        (void)fwrite(resp, 1u, len, stdout);
+        if (!walk_all) {
+            return EX_OK;
+        }
+        const int more = reply_more_flag(resp);
+        if (more < 0) {
+            fprintf(stderr, "%s %s: paged reply missing valid more=0|1\n", prog, sub);
+            return EX_FAIL;
+        }
+        if (more == 0) {
+            return EX_OK;
+        }
+        char next[2u * AUTHD_CLI_ID_MAX + 1u];
+        if (reply_last_cursor(resp, line_prefix, prefix_len, next, sizeof next) != 0) {
+            fprintf(stderr, "%s %s: paged reply with more=1 missing cursor\n", prog, sub);
+            return EX_FAIL;
+        }
+        if (mode == 2) {
+            uint64_t next_seq = 0;
+            if (cli_parse_seq(next, &next_seq) != 0 || next_seq <= seq_cursor) {
+                fprintf(stderr, "%s %s: paged cursor did not advance\n", prog, sub);
+                return EX_FAIL;
+            }
+            seq_cursor = next_seq;
+        } else {
+            uint8_t cur_bin[AUTHD_CLI_ID_MAX], next_bin[AUTHD_CLI_ID_MAX];
+            size_t cur_len = 0, next_len = 0;
+            const size_t cur_hex_len = strlen(cursor);
+            const size_t next_hex_len = strlen(next);
+            if (next_hex_len == 0u || (next_hex_len % 2u) != 0u ||
+                sodium_hex2bin(next_bin, sizeof next_bin, next, next_hex_len,
+                               NULL, &next_len, NULL) != 0 ||
+                (cur_hex_len > 0u &&
+                 ((cur_hex_len % 2u) != 0u ||
+                  sodium_hex2bin(cur_bin, sizeof cur_bin, cursor, cur_hex_len,
+                                 NULL, &cur_len, NULL) != 0))) {
+                fprintf(stderr, "%s %s: paged cursor did not advance\n", prog, sub);
+                return EX_FAIL;
+            }
+            if (cur_len > 0u) {
+                const size_t mn = (cur_len < next_len) ? cur_len : next_len;
+                const int cmp = memcmp(next_bin, cur_bin, mn);
+                if (cmp < 0 || (cmp == 0 && next_len <= cur_len)) {
+                    fprintf(stderr, "%s %s: paged cursor did not advance\n", prog, sub);
+                    return EX_FAIL;
+                }
+            }
+        }
+        (void)snprintf(cursor, sizeof cursor, "%s", next);
+    }
+}
+
 static int admin_dispatch(int argc, char **argv, const char *prog);
 
 int authd_cli_admin(int argc, char **argv)
@@ -1596,11 +1788,11 @@ static int admin_dispatch(int argc, char **argv, const char *prog)
     }
     const char *sub = argv[1];
 
-    /* F537: a flag given twice is refused, in every subcommand. Every flag
-     * except enroll-device's valueless --create takes exactly one value; skip
-     * valueless --create so it never shifts subsequent flags out of phase. */
+    /* F537: a flag given twice is refused, in every subcommand. Skip
+     * valueless flags (enroll-device --create, list-users/list-devices/
+     * audit-tail --all, list-devices --active) so they never shift subsequent
+     * flags out of phase. */
     {
-        const int has_create = (strcmp(sub, "enroll-device") == 0);
         for (int i = 2; i < argc; ) {
             const char *flag = argv[i];
             for (int j = 2; j < i; ) {
@@ -1608,9 +1800,9 @@ static int admin_dispatch(int argc, char **argv, const char *prog)
                     fprintf(stderr, "%s %s: %s is given more than once\n", prog, sub, flag);
                     return EX_USAGE;
                 }
-                j += (has_create && strcmp(argv[j], "--create") == 0) ? 1 : 2;
+                j += flag_is_valueless(sub, argv[j]) ? 1 : 2;
             }
-            i += (has_create && strcmp(flag, "--create") == 0) ? 1 : 2;
+            i += flag_is_valueless(sub, flag) ? 1 : 2;
         }
     }
 
@@ -1683,36 +1875,76 @@ static int admin_dispatch(int argc, char **argv, const char *prog)
         return rc;
     }
     if (strcmp(sub, "list-users") == 0) {
-        return online(argc, argv, prog, sub, "LIST-USERS", NULL, 0, "--socket PATH");
+        const char *sock = NULL, *after = NULL;
+        int walk_all = 0;
+        for (int i = 2; i < argc; i++) {
+            const int has = (i + 1 < argc);
+            if (strcmp(argv[i], "--socket") == 0 && has)     { sock = argv[++i]; }
+            else if (strcmp(argv[i], "--after") == 0 && has) { after = argv[++i]; }
+            else if (strcmp(argv[i], "--all") == 0)          { walk_all = 1; }
+            else { return unexpected(prog, sub, argv[i]); }
+        }
+        if (sock == NULL) {
+            return need(prog, sub, "--socket PATH [--after ID] [--all]");
+        }
+        if (after == NULL && !walk_all) {
+            return online(argc, argv, prog, sub, "LIST-USERS", NULL, 0, "--socket PATH");
+        }
+        return cmd_list_paged(prog, sub, sock, 0, NULL, 0, 0u, after, walk_all);
     }
     if (strcmp(sub, "list-devices") == 0) {
-        opt_t o[] = { { "--user", "user", 1, 1, NULL } };
-        return online(argc, argv, prog, sub, "LIST-DEVICES", o, 1, "--socket PATH --user ID");
+        const char *sock = NULL, *user = NULL, *after = NULL;
+        int active = 0, walk_all = 0;
+        for (int i = 2; i < argc; i++) {
+            const int has = (i + 1 < argc);
+            if (strcmp(argv[i], "--socket") == 0 && has)     { sock = argv[++i]; }
+            else if (strcmp(argv[i], "--user") == 0 && has)  { user = argv[++i]; }
+            else if (strcmp(argv[i], "--after") == 0 && has) { after = argv[++i]; }
+            else if (strcmp(argv[i], "--active") == 0)       { active = 1; }
+            else if (strcmp(argv[i], "--all") == 0)          { walk_all = 1; }
+            else { return unexpected(prog, sub, argv[i]); }
+        }
+        if (sock == NULL || user == NULL) {
+            return need(prog, sub, "--socket PATH --user ID [--active] [--after H] [--all]");
+        }
+        if (after == NULL && !active && !walk_all) {
+            opt_t o[] = { { "--user", "user", 1, 1, NULL } };
+            return online(argc, argv, prog, sub, "LIST-DEVICES", o, 1, "--socket PATH --user ID");
+        }
+        return cmd_list_paged(prog, sub, sock, 1, user, active, 0u, after, walk_all);
     }
     if (strcmp(sub, "audit-tail") == 0) {
-        /* n is DECIMAL on the wire, not hex (localapi's h_audit_tail), and the
-         * daemon caps it at AUTHD_LIST_MAX. Refusing a larger value here names
-         * the bound; sending it would come back as an unexplained
-         * `malformed`. */
-        /* V4-186, F263: what is SENT is the number that was parsed, not the
-         * argument's text. `00005` passed the check below as 5 and was then
-         * sent as five characters, one more than the daemon reads: the
-         * unexplained `malformed` after all. */
-        char n_canon[24];
+        const char *sock = NULL, *n_str = NULL, *after = NULL;
+        int walk_all = 0;
         for (int i = 2; i < argc; i++) {
-            if (strcmp(argv[i], "--n") == 0 && i + 1 < argc) {
-                uint64_t v = 0;
-                if (demo_parse_u64(argv[i + 1], 1u, AUTHD_LIST_MAX, &v) != 0) {
-                    fprintf(stderr, "%s audit-tail: --n must be 1..%u\n", prog,
-                            (unsigned)AUTHD_LIST_MAX);
-                    return EX_USAGE;
-                }
-                (void)snprintf(n_canon, sizeof n_canon, "%llu", (unsigned long long)v);
-                argv[i + 1] = n_canon;
-            }
+            const int has = (i + 1 < argc);
+            if (strcmp(argv[i], "--socket") == 0 && has)     { sock = argv[++i]; }
+            else if (strcmp(argv[i], "--n") == 0 && has)     { n_str = argv[++i]; }
+            else if (strcmp(argv[i], "--after") == 0 && has) { after = argv[++i]; }
+            else if (strcmp(argv[i], "--all") == 0)          { walk_all = 1; }
+            else { return unexpected(prog, sub, argv[i]); }
         }
-        opt_t o[] = { { "--n", "n", 0, 1, NULL } };
-        return online(argc, argv, prog, sub, "AUDIT-TAIL", o, 1, "--socket PATH --n 1..24");
+        if (sock == NULL || (n_str == NULL && !walk_all && after == NULL)) {
+            return need(prog, sub, "--socket PATH [--n 1..24] [--after SEQ] [--all]");
+        }
+        uint64_t n_val = AUTHD_LIST_MAX;
+        if (n_str != NULL && demo_parse_u64(n_str, 1u, AUTHD_LIST_MAX, &n_val) != 0) {
+            fprintf(stderr, "%s audit-tail: --n must be 1..%u\n", prog,
+                    (unsigned)AUTHD_LIST_MAX);
+            return EX_USAGE;
+        }
+        if (after == NULL && !walk_all) {
+            char n_canon[24];
+            (void)snprintf(n_canon, sizeof n_canon, "%llu", (unsigned long long)n_val);
+            for (int i = 2; i < argc; i++) {
+                if (strcmp(argv[i], "--n") == 0 && i + 1 < argc) {
+                    argv[i + 1] = n_canon;
+                }
+            }
+            opt_t o[] = { { "--n", "n", 0, 1, NULL } };
+            return online(argc, argv, prog, sub, "AUDIT-TAIL", o, 1, "--socket PATH --n 1..24");
+        }
+        return cmd_list_paged(prog, sub, sock, 2, NULL, 0, n_val, after, walk_all);
     }
 
     fprintf(stderr, "%s: unknown subcommand '%s'\n", prog, sub);

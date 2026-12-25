@@ -23,6 +23,8 @@
 #include "mldsa_wrap.h"
 #include "secure_mem.h"
 
+void keyfile_fault_arm_dirsync(int err);   /* test-only, from keyfile.c under MLDSA_KEYFILE_FAULT_HOOK */
+
 static int g_fail = 0;
 #define CHECK(cond, msg) do { if (cond) { printf("PASS: %s\n", msg); } \
     else { printf("FAIL: %s\n", msg); g_fail = 1; } } while (0)
@@ -917,6 +919,59 @@ int main(void) {
       errno = 0;
       CHECK(keyfile_fsync_parent_dir(huge) == -1 && errno == ENAMETOOLONG,
             "v384 keyfile: keyfile_fsync_parent_dir rejects paths exceeding PATH_MAX + 64"); }
+
+    /* V4-397 (F585): directory-sync failure handling in publish_how and keyfile_promote. */
+    { char ds_new[256], ds_over[256], ds_src[256], ds_dst[256], ds_ok[256];
+      path(ds_new, sizeof(ds_new), "ds_new.ek");
+      path(ds_over, sizeof(ds_over), "ds_over.ek");
+      path(ds_src, sizeof(ds_src), "ds_src.ek");
+      path(ds_dst, sizeof(ds_dst), "ds_dst.ek");
+      path(ds_ok, sizeof(ds_ok), "ds_ok.ek");
+      (void)unlink(ds_new); (void)unlink(ds_over); (void)unlink(ds_src); (void)unlink(ds_dst); (void)unlink(ds_ok);
+
+      keyfile_fault_arm_dirsync(EIO);
+      CHECK(keyfile_seal(ds_new, img, ilen, PASS, strlen(PASS), OPS, MEM) == KEYFILE_ERR_IO &&
+            access(ds_new, F_OK) != 0,
+            "v397 dirsync: publish (!over) fails IO and unlinks newly linked file on EIO (F585)");
+
+      keyfile_fault_arm_dirsync(ENOTSUP);
+      CHECK(keyfile_seal(ds_ok, img, ilen, PASS, strlen(PASS), OPS, MEM) == KEYFILE_OK &&
+            access(ds_ok, F_OK) == 0,
+            "v397 dirsync: publish (!over) succeeds and keeps file on ENOTSUP (F585)");
+
+      /* Prepare target files and sealed bytes for over==1 replace and promote. */
+      uint8_t sealed[KEYFILE_HEADER_LEN + 8192];
+      uint8_t readback[KEYFILE_HEADER_LEN + 8192];
+      const size_t slen = keyfile_sealed_len(ilen);
+      const int sealed_ok = (slen <= sizeof(sealed) &&
+          keyfile_seal_buf(sealed, sizeof(sealed), img, ilen, PASS, strlen(PASS), OPS, MEM) == KEYFILE_OK &&
+          keyfile_write_sealed(ds_over, sealed, slen) == KEYFILE_OK &&
+          keyfile_write_sealed(ds_src, sealed, slen) == KEYFILE_OK &&
+          keyfile_write_sealed(ds_dst, sealed, slen) == KEYFILE_OK);
+      keyfile_fault_arm_dirsync(EIO);
+      int over_match = 0;
+      const keyfile_status_t over_st = keyfile_replace_sealed(ds_over, sealed, slen);
+      { FILE *rf = fopen(ds_over, "rb");
+        if (rf != NULL) {
+            const size_t rn = fread(readback, 1u, sizeof(readback), rf);
+            over_match = (rn == slen && memcmp(readback, sealed, slen) == 0);
+            (void)fclose(rf);
+        } }
+      CHECK(sealed_ok && over_st == KEYFILE_ERR_IO && over_match,
+            "v397 dirsync: keyfile_replace_sealed (over=1) fails IO and preserves target on EIO (F585)");
+
+      keyfile_fault_arm_dirsync(EIO);
+      int dst_match = 0;
+      const keyfile_status_t prom_st = keyfile_promote(ds_src, ds_dst);
+      { FILE *rf = fopen(ds_dst, "rb");
+        if (rf != NULL) {
+            const size_t rn = fread(readback, 1u, sizeof(readback), rf);
+            dst_match = (rn == slen && memcmp(readback, sealed, slen) == 0);
+            (void)fclose(rf);
+        } }
+      CHECK(sealed_ok && prom_st == KEYFILE_ERR_IO && dst_match,
+            "v397 dirsync: keyfile_promote fails IO and preserves target on EIO (F585)");
+      keyfile_fault_arm_dirsync(0); }
 
     secure_mem_free(img, ilen);
     { char cmd[300]; snprintf(cmd, sizeof(cmd), "rm -rf %s", g_dir);

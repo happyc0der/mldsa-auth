@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.139, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396)
+# mldsa-authd — deployment specification (v1.140, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -638,7 +638,11 @@ for an **operator** account (active or disabled), matching `REVOKE-DEVICE`,
 
 `ENROLL via=signup` is a site enrollment for a **new** account: it is refused
 `user-exists` if the user is already known, whatever its role or status, and
-nothing is written (erratum 56). `via=site` is the site vouching for a person,
+nothing is written (erratum 56). Byte-identical `idempotent=1` replies apply
+to `via=site` and `via=recovery` only (erratum 207, F398): because a handle and
+a public key are not secrets, answering `OK ... idempotent=1` on `via=signup`
+would let any caller presenting an existing user's handle and key receive `OK`.
+`via=site` is the site vouching for a person,
 an existing one included (§10's lost device with no codes), so a site's
 signup uses `via=signup`, and only a site that has authenticated the existing
 person uses `via=site` for them. `ENROLL-OPERATOR` does not take
@@ -685,7 +689,17 @@ in `admin_uids` (root by default; erratum 134 corrected "root only", erratum
 
 `LIST-USERS` is a list and carries the same 24-item bound and the same
 `too-many`. `AUDIT-TAIL n=` takes 1 to 24, and a larger `n` is `malformed`
-(erratum 134: this said it answered `too-many`, which it cannot). `DISABLE-USER`'s `reason=` may be left out on the
+(erratum 134: this said it answered `too-many`, which it cannot). Since
+erratum 207 (F872), all three commands accept optional keyset pagination
+returning `OK count=N more=0|1` followed by up to 24 items and `END`:
+`LIST-USERS [after=<hex>]` ordered by `user_id ASC`,
+`LIST-DEVICES user= [after=<hex>] [active=1]` ordered by `handle ASC`
+(`active=1` omits revoked devices; any other `active=` value is `malformed`),
+and `AUDIT-TAIL n= [after=<seq>]` ordered by `seq ASC` (`after=0` starts at
+the earliest row; multi-digit leading zeros such as `01` are `malformed`).
+Empty `after=` is accepted on `LIST-USERS` and `LIST-DEVICES` to request the
+first page; when paging flags are omitted the legacy `too-many` and default
+revoked visibility are preserved. `DISABLE-USER`'s `reason=` may be left out on the
 socket; `authd_admin disable-user` requires `--reason` (erratum 80). So
 may `REVOKE-DEVICE`'s `reason=` and the `label=` of `ENROLL` and
 `ENROLL-OPERATOR` (erratum 113): a missing one is an empty one, and when
@@ -1283,7 +1297,15 @@ encryption at rest keeps the key out of **disk images, snapshots and backups**,
 and does nothing against root on a running host.
 
 Writing follows V2-9's rules: a temporary file with `O_EXCL`, `fsync`, then
-`link()` — never in place, never clobbering.
+`link()` — never in place, never clobbering — followed by `fsync()` on the
+parent directory (`O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK`). Since
+erratum 208 (F585, F636), a parent-directory `fsync` error other than
+`EINVAL`, `ENOTSUP`, or `EROFS` fails the publish or backup call: freshly
+linked files (`!over` and newly created backups) are unlinked on error, while
+replacement targets (`over == 1` and `keyfile_promote`) are never unlinked so
+an existing key file is preserved. On macOS, `fsync(2)` does not guarantee a
+drive cache flush (`F_FULLFSYNC` does); directory durability there is best
+effort unless `F_FULLFSYNC` is used.
 
 **One exception, documented rather than implicit:** completing a rotation
 (§10.2) renames `<handle>.ek.next` over `<handle>.ek`. That is a clobber, it
@@ -3151,3 +3173,10 @@ From the defensive review of the reference site:
 |---|---|---|---|
 | 205 | 7.3, 17 | Loopback TCP connections (`listen_port != 0`) are assigned peer address `127.0.0.1` at accept and admitted/refused through `on_addr` (the limiter initializes when `proxy_protocol_v2` or `listen_port != 0`). `pin_floor_us` (default `10`, range `10..1000`) extends the pin-lookup time floor above spec §7.3's 10 µs minimum | Closes the loopback TCP rate-limit bypass (F309) and lets operators on shared server hardware raise the pin floor using `bench_decoy` without recompiling (F288) |
 | 206 | 6.3, 10.2, 15, 17 | `draining` logs `pending=` counting queued outbound replies across both pools (`evloop_pending_replies`). `on_rotate` enforces `max_rotations_per_day` (default `16`, range `0..1000`, `0` = unlimited) over trailing 24 h superseded keys (`store_count_recent_rotations`), with bounded `+4` headroom for `AUTHMSG_FLAG_ROTATE_DROP_TOKENS`, returning `ERROR(0x03)` (`detail=rotate-limit`) when capped and `ERROR(0x05)` (`AUTHMSG_ERR_INTERNAL`, `detail=rotate-store-error`) on DB failure | Makes `v101 DR3`'s drain verification deterministic (F609) and bounds per-handle rotation store growth without a schema migration (F644) |
+
+### Revision v1.140 (V4-397)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 207 | 8, 13 | Keyset pagination added to `LIST-USERS [after=<hex>]`, `LIST-DEVICES user= [after=<hex>] [active=1]`, and `AUDIT-TAIL n= [after=<seq>]` returning `OK count=N more=0\|1` (ordered strictly by `user_id ASC`, `handle ASC`, and `seq ASC`, with `after=0` valid and leading-zero cursors like `01` rejected as `malformed`); legacy `too-many` and default revoked visibility remain unchanged when paging flags are omitted; `authd_admin` adds `--after`, `--all`, and `--active`. `ENROLL`'s `idempotent=1` answer is explicitly scoped to `via=site` and `via=recovery` only; `via=signup` always refuses existing users with `ERR code=user-exists` | Lets operators list >24 users, >24 devices (and filter active devices), and walk >24 audit rows without breaking legacy callers (F872), and resolves the §8 contradiction without allowing unauthenticated `OK` responses to known handle/key pairs on `via=signup` (F398) |
+| 208 | 12, 15 | Parent-directory `fsync` errors (other than `EINVAL`/`ENOTSUP`/`EROFS`) fail `publish_how`, `keyfile_promote_expect`, and `store_backup`; newly created files (`!over` and `store_backup`'s `ours`) are unlinked on error while replacement targets (`over == 1` and `keyfile_promote`) are never unlinked; macOS `fsync(2)` vs `F_FULLFSYNC` is stated accurately. Revocation, disable, and enable audit rows format `detail` as `<socket>` or `<socket>:<sanitized-reason>` (printable ASCII `0x21..0x7e` excluding `=`, capped at 96 chars) under the audit MAC chain | Reports real directory-sync failures instead of ignoring them silently (F585, F636), and places the calling socket (`admin.sock`/`site.sock`) and sanitized reason under the tamper-evident audit MAC chain (F908) |
