@@ -10,13 +10,25 @@
  * abort and a test that has aborted prints no FAIL line. This file must not
  * call sodium_init(), nor anything of libsodium's, anywhere.
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#ifndef MAP_ANON
+#define MAP_ANON MAP_ANONYMOUS
+#endif
 
 #include "handshake.h"
 #include "secure_mem.h"
@@ -77,9 +89,49 @@ static int whole_run(void) {
     return 0;
 }
 
-/* Secret memory alone, many times: each allocation is its own chance. */
+/* Secret memory alone, many times. Interleave 16 live allocations with
+ * PROT_NONE spacers of (256 KiB + os_page) before freeing any of them so an
+ * uninitialized libsodium page_size (DEFAULT_PAGE_SIZE = 64 KiB) cannot stay
+ * accidentally 64 KiB-aligned across every iteration under ASLR (V4-395). */
 static int allocations(void) {
-    for (int i = 0; i < 32; i++) {
+    long ps = sysconf(_SC_PAGESIZE);
+    const size_t os_page = (ps > 0) ? (size_t)ps : 4096u;
+    const size_t spacer_len = (4u * 65536u) + os_page;
+    void *spacers[16];
+    uint8_t *blocks[16];
+    int rc = 0;
+
+    memset(spacers, 0, sizeof(spacers));
+    memset(blocks, 0, sizeof(blocks));
+    for (int i = 0; i < 16; i++) {
+        void *sp = mmap(NULL, spacer_len, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (sp == MAP_FAILED) {
+            rc = 39;
+            goto cleanup;
+        }
+        spacers[i] = sp;
+        uint8_t *p = secure_mem_alloc(64);
+        if (p == NULL) {
+            rc = 40;
+            goto cleanup;
+        }
+        blocks[i] = p;
+        memset(p, 0x5a, 64);
+    }
+
+cleanup:
+    for (int i = 15; i >= 0; i--) {
+        if (blocks[i] != NULL) {
+            secure_mem_free(blocks[i], 64);
+        }
+        if (spacers[i] != NULL) {
+            (void)munmap(spacers[i], spacer_len);
+        }
+    }
+    if (rc != 0) {
+        return rc;
+    }
+    for (int i = 0; i < 16; i++) {
         uint8_t *p = secure_mem_alloc(64);
         if (p == NULL) {
             return 40;

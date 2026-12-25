@@ -25444,3 +25444,25 @@ Closed seven open findings:
 7. **Campaign `v216` (`RT1`, `LD1`, `RLK1`, `RLK2`, `KFP1`):** added 5 must-kill
    mutations bringing the committed suite to 1,033 mutations across 186
    campaigns (1,088 anchors), and updated spec v1.138 (errata 203–204).
+
+## V4-395 (2026-12-25): Deterministic VMA alignment in `test_no_init` (`v212 LC11`)
+
+Scheduled Nightly `51030301197` (2026-12-22) failed in `mutations · shard 14`
+on a single mutation: `v212 LC11 SURVIVED` (`secure_mem_alloc` skipping
+`sodium_init()`). Root cause: before `sodium_init()`, libsodium initializes
+`page_size = DEFAULT_PAGE_SIZE = 0x10000` (64 KiB). `sodium_malloc(64)` maps
+`4 * 64 KiB` via `mmap()` and hits
+`assert(_unprotected_ptr_from_user_ptr(user_ptr) == unprotected_ptr)` unless
+`base_ptr % 0x10000 == 0` (1/16 on 4 KiB Linux x86_64). Because
+`tests/test_no_init.c` `allocations()` freed each block immediately before the
+next allocation and all 4 `fork()` children inherited the same ASLR `mmap_base`,
+a 64 KiB-aligned `mmap_base` let `LC11` pass all 4 children.
+
+**Fix:** `allocations()` now interleaves 16 live `PROT_NONE` anonymous spacers
+of size `(4 * 65536) + os_page` with 16 live `secure_mem_alloc(64)` blocks
+before freeing any of them (shifting the frontier by `os_page mod 65536` at
+every step so non-64 KiB alignment is guaranteed when `os_page < 65536`), then
+runs 16 sequential alloc/free pairs (32 total allocations). Verified with
+`gcc-16 -O0/-O2`, macOS `build-p` and `build-asan-p`, targeted macOS `LC11`
+(`KILLED(8 named)`, `residue: none`), and offline Linux Docker `mldsa-linux`
+stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
