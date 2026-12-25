@@ -103,6 +103,15 @@ void evloop_set_pre_hello_evict(evloop_t *ev, uint32_t grace_ms)
     }
 }
 
+void evloop_set_idle_step(evloop_t *ev, evloop_has_idle_work_fn has_work,
+                          evloop_on_idle_step_fn step)
+{
+    if (ev != NULL) {
+        ev->has_idle_work = has_work;
+        ev->on_idle_step = step;
+    }
+}
+
 int evloop_set_local(evloop_t *ev, authd_slot_t *local_slots, size_t n_local_slots,
                      evloop_on_line_fn on_line)
 {
@@ -254,6 +263,7 @@ void evloop_close_slot(evloop_t *ev, authd_slot_t *s)
     s->gen = ev->next_slot_gen;
     s->deadline_ms = 0;
     s->hs_deadline_ms = 0;
+    s->reply_not_before_ms = 0;
     s->opened_ms = 0;
     s->user = NULL;
     s->is_admin = 0;
@@ -263,6 +273,7 @@ void evloop_close_slot(evloop_t *ev, authd_slot_t *s)
     s->from_tcp = 0;
     s->established = 0;
     s->frame_seen = 0;
+    s->held = 0;
     s->peer.uid = (uid_t)-1;
     s->peer.pid = 0;
     if (local) {
@@ -567,7 +578,9 @@ static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
         s->addr_admitted = 0;
         s->from_tcp = (kind == SLOT_KIND_PROTO && !ev->listen_ws[li]) ? 1 : 0;
         s->frame_seen = 0;
+        s->held = 0;
         s->hs_deadline_ms = 0u;
+        s->reply_not_before_ms = 0u;
         s->kind = kind;
         s->state = SLOT_ACTIVE;
         s->opened_ms = now_ms;
@@ -656,6 +669,10 @@ static void serve_buffered(evloop_t *ev, authd_slot_t *s, uint64_t now_ms)
          * idle_timeout_ms per frame. */
         if (s->kind == SLOT_KIND_LOCAL || s->established) {
             s->deadline_ms = (ev->idle_timeout_ms > 0u) ? now_ms + (uint64_t)ev->idle_timeout_ms : 0u;
+            if (s->reply_not_before_ms != 0u && s->deadline_ms != 0u &&
+                s->deadline_ms <= s->reply_not_before_ms) {
+                s->deadline_ms = s->reply_not_before_ms + 1000u;
+            }
             s->hs_deadline_ms = 0u;
         }
         if (act == EV_ACTION_CLOSE) {
@@ -667,6 +684,9 @@ static void serve_buffered(evloop_t *ev, authd_slot_t *s, uint64_t now_ms)
          * unsent reply (conn_io_queue would return BUSY) or buffer unboundedly.
          * F760: once the peer's Close has been read its echo is pending
          * until the end, and is not a reply to wait for: it waits for them. */
+        if (s->held) {
+            break;
+        }
         if (conn_io_ws_ended(&s->io) ? conn_io_out_unsent(&s->io) > 0u : conn_io_pending(&s->io) > 0u) {
             break;
         }
@@ -825,6 +845,9 @@ int evloop_wait_ms(const evloop_t *ev, uint64_t now_ms, int cap_ms)
     if (ev == NULL || cap_ms <= 0) {
         return (cap_ms < 0) ? 0 : cap_ms;
     }
+    if (ev->has_idle_work != NULL && ev->has_idle_work(ev->user)) {
+        return 0;
+    }
     uint64_t wait = (uint64_t)cap_ms;
     for (int pool = 0; pool < 2; pool++) {
         const authd_slot_t *arr = (pool == 0) ? ev->slots : ev->local_slots;
@@ -834,7 +857,16 @@ int evloop_wait_ms(const evloop_t *ev, uint64_t now_ms, int cap_ms)
         }
         for (size_t i = 0; i < n; i++) {
             const authd_slot_t *s = &arr[i];
-            if (s->deadline_ms == 0u || s->state == SLOT_FREE) {
+            if (s->state == SLOT_FREE) {
+                continue;
+            }
+            if (s->reply_not_before_ms != 0u) {
+                const uint64_t rleft = (s->reply_not_before_ms > now_ms) ? s->reply_not_before_ms - now_ms : 0u;
+                if (rleft < wait) {
+                    wait = rleft;
+                }
+            }
+            if (s->deadline_ms == 0u || s->held) {
                 continue;
             }
             const uint64_t left = (s->deadline_ms > now_ms) ? s->deadline_ms - now_ms : 0u;
@@ -918,6 +950,18 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
             if (s->state == SLOT_FREE || s->fd < 0) {
                 continue;
             }
+            /* F549: held local slot is driven by on_idle_step(). */
+            if (s->held) {
+                continue;
+            }
+            /* F156: skip paced slots completely so POSIX POLLHUP on a
+             * disconnected peer cannot busy-spin poll() with events == 0. */
+            if (s->reply_not_before_ms != 0u) {
+                if (now_ms < s->reply_not_before_ms) {
+                    continue;
+                }
+                s->reply_not_before_ms = 0u;
+            }
             if (s->state == SLOT_DRAINING && conn_io_pending(&s->io) == 0u) {
                 evloop_close_slot(ev, s);   /* nothing left to flush */
                 continue;
@@ -939,9 +983,11 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
     }
 
     const size_t total = npfd + nspfd;
+    const int idle_work = (ev->has_idle_work != NULL && ev->has_idle_work(ev->user));
+    const int eff_timeout = idle_work ? 0 : poll_timeout_ms;
     int rc = 0;
     if (total > 0u) {
-        rc = poll(all, (nfds_t)total, poll_timeout_ms);
+        rc = poll(all, (nfds_t)total, eff_timeout);
         if (rc < 0 && errno == EINTR) {
             /* F399: a signal ends this turn. poll() was called again with the
              * WHOLE timeout, so a SIGTERM 300 ms into a one-second wait was
@@ -1048,6 +1094,14 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
         }
     }
 
+    /* F549: advance one incremental idle step (e.g. online backup) after
+     * serving ready sockets so other requests interleave cleanly. */
+    if (ev->has_idle_work != NULL && ev->has_idle_work(ev->user) &&
+        ev->on_idle_step != NULL) {
+        ev->on_idle_step(ev->user, now_ms);
+        activity++;
+    }
+
     /* F619, F623 (V4-332): time a handler blocked for is charged to NO
      * connection. A handler that outlasted the iteration said until when
      * (evloop_note_time); the daemon read nothing and wrote nothing in
@@ -1066,6 +1120,9 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
         for (size_t i = 0; i < n; i++) {
             authd_slot_t *s = &arr[i];
             if (s->state == SLOT_FREE || s->deadline_ms == 0u) {
+                continue;
+            }
+            if (s->held) {
                 continue;
             }
             /* Checked BEFORE it is moved (F630, V4-333): a deadline that had

@@ -52,6 +52,9 @@
 #define AUTHD_REPLAY_LEDGER_DEFAULT_MIN        1024u
 #define AUTHD_MAX_LOGINS_PER_HANDLE_DEFAULT    60u
 #define AUTHD_MAX_LOGINS_PER_HANDLE_MAX        10000u
+#define AUTHD_RECOVERY_FAIL_FLOOR_MS_MIN       50u
+#define AUTHD_RECOVERY_FAIL_FLOOR_MS_MAX       5000u
+#define AUTHD_RECOVERY_FAIL_FLOOR_MS_DEFAULT   250u
 
 typedef enum {
     AUTHD_CFG_OK = 0,
@@ -131,6 +134,7 @@ typedef struct {
     uint32_t idle_timeout_ms;
     uint32_t replay_ledger_slots;         /* 0 = auto (max(min(max_slots, 2048), 1024)); else min(max_slots, 2048)..2048 (F911) */
     uint32_t max_logins_per_handle_per_min; /* 0 = disabled; 1..10000 (F911) */
+    uint32_t recovery_fail_floor_ms;      /* 0 = disabled, or 50..5000 (F156) */
     uint32_t pad_bucket;
     /* How old an active device key may get before LOGIN_CODE sets its
      * rotation_due hint. Spec 6.2 defines the flag; neither 10.2 nor 17

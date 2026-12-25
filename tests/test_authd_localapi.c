@@ -3795,6 +3795,145 @@ static void test_v397_paging_audit_signup(void)
     h_stop(&d);
 }
 
+static void v400_on_close(void *user, authd_slot_t *slot)
+{
+    if (slot != NULL && slot->kind == SLOT_KIND_LOCAL) {
+        localapi_on_close(user, slot);
+    }
+    authd_conn_on_close(user, slot);
+}
+
+static int v400_read_line(h_daemon_t *d, int fd, char *out, size_t cap, int max_ticks)
+{
+    size_t used = 0;
+    for (int i = 0; i < max_ticks && used + 1u < cap; i++) {
+        h_tick(d);
+        ssize_t n = read(fd, out + used, cap - 1u - used);
+        if (n > 0) {
+            used += (size_t)n;
+            out[used] = '\0';
+            if (memchr(out, '\n', used) != NULL) {
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+static void test_v400_backup_and_recovery_floor(void)
+{
+    h_daemon_t d;
+    CHECK(h_start(&d, g_dir, "v400.sqlite3", 1) == 0, "v400: daemon starts");
+    d.ev.on_close = v400_on_close;
+    d.app.backup_incremental = 1;
+    evloop_set_idle_step(&d.ev, localapi_has_idle_work, localapi_idle_step);
+
+    /* Seed >320 devices (~750 KiB, ~190+ pages) so incremental BACKUP at 64
+     * pages/step spans multiple loop turns even while interleaving commands. */
+    uint8_t pk[STORE_PK_BYTES];
+    int seeded = (store_add_user(d.store, (const uint8_t *)"buser", 5u, STORE_ROLE_USER) == STORE_OK);
+    for (int i = 0; i < 320 && seeded; i++) {
+        char hb[16];
+        snprintf(hb, sizeof hb, "bk%03d", i);
+        memset(pk, 0, sizeof pk);
+        pk[0] = (uint8_t)(i & 0xff);
+        pk[1] = (uint8_t)((i >> 8) & 0xff);
+        if (store_enroll_device(d.store, (const uint8_t *)hb, 5u, (const uint8_t *)"buser", 5u,
+                                pk, "site", "seed", NULL, 0) != STORE_OK) {
+            seeded = 0;
+        }
+    }
+    CHECK(seeded, "v400: seeded 320 devices (>190 pages)");
+
+    int adm1 = h_dial_unix(d.admin_path), adm2 = h_dial_unix(d.admin_path);
+    int site = h_dial_unix(d.site_path);
+    CHECK(adm1 >= 0 && adm2 >= 0 && site >= 0, "v400: dial sockets");
+
+    char bk1[512], bk2[512], bk3[512];
+    snprintf(bk1, sizeof bk1, "%s/v400-bk1.sqlite3", g_dir);
+    snprintf(bk2, sizeof bk2, "%s/v400-bk2.sqlite3", g_dir);
+    snprintf(bk3, sizeof bk3, "%s/v400-bk3.sqlite3", g_dir);
+    (void)unlink(bk1); (void)unlink(bk2); (void)unlink(bk3);
+    char bk1h[1024], bk2h[1024], bk3h[1024], req[1152], resp[4096];
+    hx(bk1h, sizeof bk1h, (const uint8_t *)bk1, strlen(bk1));
+    hx(bk2h, sizeof bk2h, (const uint8_t *)bk2, strlen(bk2));
+    hx(bk3h, sizeof bk3h, (const uint8_t *)bk3, strlen(bk3));
+
+    /* Start incremental BACKUP on adm1; verify it stays in flight across turns. */
+    snprintf(req, sizeof req, "BACKUP path=%s\n", bk1h);
+    CHECK(write(adm1, req, strlen(req)) == (ssize_t)strlen(req), "v400: send backup");
+    (void)H_PUMP_UNTIL(&d, d.app.backup_job != NULL);
+    CHECK(d.app.backup_job != NULL, "v400 backup: spans multiple loop turns (F549)");
+
+    /* Interleave LIST-USERS and a second BACKUP on adm2 while adm1 is held. */
+    CHECK(h_local_cmd(&d, adm2, "LIST-USERS", resp, sizeof resp) == 0 &&
+          starts(resp, "OK count=1\n"),
+          "v400 backup: LIST-USERS completes mid-backup (F549)");
+    snprintf(req, sizeof req, "BACKUP path=%s", bk2h);
+    CHECK(h_local_cmd(&d, adm2, req, resp, sizeof resp) == 0 &&
+          starts(resp, "ERR code=busy\n"),
+          "v400 backup: concurrent BACKUP returns ERR code=busy (F549)");
+
+    /* Drain adm1 to completion and verify backup opens read-only. */
+    CHECK(v400_read_line(&d, adm1, resp, sizeof resp, 500) == 0 && strcmp(resp, "OK\n") == 0,
+          "v400 backup: incremental BACKUP replies OK (F549)");
+    store_t *bs = NULL;
+    CHECK(store_open_existing(bk1, H_KEK, &bs) == STORE_OK &&
+          store_audit_verify(bs) == STORE_OK,
+          "v400 backup: completed backup verifies cleanly (F549)");
+    if (bs != NULL) { store_close(bs); }
+
+    /* Peer disconnect mid-backup aborts and unlinks partial file. */
+    int adm3 = h_dial_unix(d.admin_path);
+    snprintf(req, sizeof req, "BACKUP path=%s\n", bk3h);
+    CHECK(adm3 >= 0 && write(adm3, req, strlen(req)) == (ssize_t)strlen(req), "v400: send bk3");
+    (void)H_PUMP_UNTIL(&d, d.app.backup_job != NULL);
+    (void)close(adm3);
+    (void)H_PUMP_UNTIL(&d, d.app.backup_job == NULL);
+    CHECK(d.app.backup_job == NULL && access(bk3, F_OK) != 0,
+          "v400 backup: peer disconnect aborts and unlinks partial backup (F549)");
+
+    /* F156: recovery_fail_floor_ms sets reply_not_before_ms when KDF runs,
+     * and does NOT set it on malformed requests. */
+    d.app.recovery_fail_floor_ms = 250u;
+    d.app.now_ms = 10000u;
+    char buh[32];
+    hx(buh, sizeof buh, (const uint8_t *)"buser", 5u);
+    snprintf(req, sizeof req, "RECOVERY-ISSUE user=%s count=2", buh);
+    CHECK(h_local_cmd(&d, adm2, req, resp, sizeof resp) == 0 && starts(resp, "OK codes="),
+          "v400 floor: issued recovery codes");
+    CHECK(h_local_cmd(&d, site, "RECOVERY-USE", resp, sizeof resp) == 0 &&
+          starts(resp, "ERR code=malformed\n"),
+          "v400 floor: malformed RECOVERY-USE returns immediately without floor (F156)");
+    for (size_t i = 0; i < H_MAX_LOCAL; i++) {
+        CHECK(d.local_slots[i].reply_not_before_ms == 0u,
+              "v400 floor: malformed did not arm reply_not_before_ms (F156)");
+    }
+
+    const char badcode[] = "0000000000000000";
+    snprintf(req, sizeof req, "RECOVERY-USE user=%s code=%s\n", buh, badcode);
+    const uint64_t kdf0 = d.app.recovery_kdf_calls;
+    CHECK(write(site, req, strlen(req)) == (ssize_t)strlen(req), "v400 floor: send bad code");
+    int armed = 0;
+    for (int i = 0; i < 100 && !armed; i++) {
+        h_tick(&d);
+        for (size_t j = 0; j < H_MAX_LOCAL; j++) {
+            if (d.local_slots[j].reply_not_before_ms == 10250u) {
+                armed = 1;
+            }
+        }
+    }
+    CHECK(d.app.recovery_kdf_calls > kdf0 && armed,
+          "v400 floor: RECOVERY-USE with KDF arms reply_not_before_ms = t0 + floor (F156)");
+    d.app.now_ms = 10250u;
+    CHECK(v400_read_line(&d, site, resp, sizeof resp, 100) == 0 &&
+          starts(resp, "ERR code=invalid\n"),
+          "v400 floor: paced reply drains at due time (F156)");
+
+    (void)close(adm1); (void)close(adm2); (void)close(site);
+    h_stop(&d);
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -3850,6 +3989,7 @@ int main(void)
     test_list_words_v380();
     test_recovery_params_v299();
     test_v397_paging_audit_signup();
+    test_v400_backup_and_recovery_floor();
 
     { char cmd[512]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
       if (system(cmd) != 0) { /* best-effort cleanup */ } }

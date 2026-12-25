@@ -71,10 +71,14 @@ typedef struct {
      * shorter pre-ClientHello deadline no longer applies and the slot is no
      * longer eligible for silent pre-ClientHello eviction (F910). */
     int          frame_seen;
+    /* LOCAL slots: request is in flight across loop turns (F549); slot is
+     * skipped by poll() and deadline sweeps until cleared. */
+    int          held;
     slot_state_t state;
     conn_io_t    io;
     uint64_t     deadline_ms;   /* absolute; 0 = none */
     uint64_t     hs_deadline_ms;/* absolute full handshake deadline; 0 = none (F910) */
+    uint64_t     reply_not_before_ms; /* absolute earliest time to send reply; 0 = none (F156) */
     uint64_t     opened_ms;
     uint64_t     gen;           /* monotonic slot generation; prevents stale revents after reuse (F910) */
     size_t       index;
@@ -114,6 +118,12 @@ typedef uint64_t (*evloop_clock_fn)(void *ctx);
 
 /* Called when a slot is released, so V4-8b can wipe its handshake state. */
 typedef void (*evloop_on_close_fn)(void *user, authd_slot_t *slot);
+
+/* Optional incremental work hook (F549): when has_work returns non-zero, the
+ * loop polls with timeout 0 and calls step() once per turn so other slots
+ * keep being served while an incremental operation advances. */
+typedef int  (*evloop_has_idle_work_fn)(void *user);
+typedef void (*evloop_on_idle_step_fn)(void *user, uint64_t now_ms);
 
 /* Four: the loopback/tunnel listener, the proxy-facing Unix socket, and the
  * two local-API sockets (site + admin). V4-8a sized this at 2 when only the
@@ -204,6 +214,8 @@ typedef struct {
     evloop_on_line_fn  on_line;
     evloop_on_addr_fn  on_addr;
     evloop_on_close_fn on_close;
+    evloop_has_idle_work_fn has_idle_work;
+    evloop_on_idle_step_fn  on_idle_step;
     void *user;
 
     evloop_clock_fn clock;           /* NULL: `now_ms` stands for the whole iteration */
@@ -312,6 +324,10 @@ int evloop_set_slot_cap(evloop_t *ev, size_t cap);
 /* Configures the shorter initial deadline applied to a PROTO slot before its
  * first frame is dispatched (F910). 0 disables (default). */
 void evloop_set_pre_hello_timeout(evloop_t *ev, uint32_t ms);
+
+/* Registers optional incremental work callbacks (F549). */
+void evloop_set_idle_step(evloop_t *ev, evloop_has_idle_work_fn has_work,
+                          evloop_on_idle_step_fn step);
 
 /* Configures oldest-silent-slot eviction when the PROTO pool is full (F910).
  * Only ACTIVE PROTO slots with !established && !frame_seen and age >= grace_ms

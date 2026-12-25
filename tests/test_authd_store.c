@@ -3088,6 +3088,104 @@ int main(void)
         store_close(s);
     }
 
+    /* V4-400 (F549, F151): incremental online backup (WAL->DELETE, read-only
+     * dir verify, abort cleanup, dirsync EIO) and cached stmt_lookup_active. */
+    {
+        char p[600], rodir[600], bk_ok[640], bk_abort[640], bk_eio[640];
+        snprintf(p, sizeof p, "%s/v400.sqlite3", g_dir);
+        snprintf(rodir, sizeof rodir, "%s/v400ro", g_dir);
+        snprintf(bk_ok, sizeof bk_ok, "%s/ok.sqlite3", rodir);
+        snprintf(bk_abort, sizeof bk_abort, "%s/abort.sqlite3", g_dir);
+        snprintf(bk_eio, sizeof bk_eio, "%s/eio.sqlite3", g_dir);
+        (void)unlink(p);
+        (void)unlink(bk_abort);
+        (void)unlink(bk_eio);
+        (void)mkdir(rodir, 0700);
+        (void)unlink(bk_ok);
+
+        store_t *s = NULL;
+        CHECK(store_open(p, KEK, &s) == STORE_OK, "v400: store open");
+        CHECK(store_add_user(s, (const uint8_t *)"vu1", 3u, STORE_ROLE_USER) == STORE_OK,
+              "v400: seed user");
+        uint8_t pk1[STORE_PK_BYTES], pk2[STORE_PK_BYTES], got[STORE_PK_BYTES], uid[STORE_ID_MAX];
+        size_t ulen = 0;
+        store_role_t role = STORE_ROLE_OPERATOR;
+        memset(pk1, 0x31, sizeof pk1);
+        memset(pk2, 0x32, sizeof pk2);
+        CHECK(store_enroll_device(s, (const uint8_t *)"vh1", 3u, (const uint8_t *)"vu1", 3u,
+                                  pk1, "site", "d1", NULL, 0) == STORE_OK &&
+              store_enroll_device(s, (const uint8_t *)"vh2", 3u, (const uint8_t *)"vu1", 3u,
+                                  pk2, "site", "d2", NULL, 0) == STORE_OK,
+              "v400: seed two devices");
+
+        /* F151: cached stmt_lookup_active repeated hit / miss / hit / revoke. */
+        int lookup_ok = (store_lookup_active(s, (const uint8_t *)"vh1", 3u, got, uid, sizeof uid, &ulen, &role) == STORE_OK &&
+                         memcmp(got, pk1, STORE_PK_BYTES) == 0 && ulen == 3u && memcmp(uid, "vu1", 3u) == 0 && role == STORE_ROLE_USER);
+        lookup_ok = lookup_ok && (store_lookup_active(s, (const uint8_t *)"missing", 7u, got, NULL, 0, NULL, NULL) == STORE_ERR_NOT_FOUND);
+        lookup_ok = lookup_ok && (store_lookup_active(s, (const uint8_t *)"vh2", 3u, got, uid, sizeof uid, &ulen, &role) == STORE_OK &&
+                                  memcmp(got, pk2, STORE_PK_BYTES) == 0);
+        lookup_ok = lookup_ok && (store_revoke_device(s, (const uint8_t *)"vh2", 3u, "admin.sock", NULL, 0u) == STORE_OK);
+        lookup_ok = lookup_ok && (store_lookup_active(s, (const uint8_t *)"vh2", 3u, got, NULL, 0, NULL, NULL) == STORE_ERR_NOT_FOUND);
+        lookup_ok = lookup_ok && (store_lookup_active(s, (const uint8_t *)"vh1", 3u, got, NULL, 0, NULL, NULL) == STORE_OK &&
+                                  memcmp(got, pk1, STORE_PK_BYTES) == 0);
+        CHECK(lookup_ok, "v400 lookup: cached stmt_lookup_active handles repeated hits, misses, and revokes (F151)");
+
+        /* F549: incremental backup writes DELETE mode (bytes 18/19 == 1,1),
+         * mode 0600, opens SQLITE_OPEN_READONLY and verifies on read-only dir. */
+        store_backup_job_t *job = NULL;
+        int done = 0, steps = 0;
+        store_status_t bst = store_backup_begin(s, bk_ok, &job);
+        while (bst == STORE_OK && !done && steps < 1000) {
+            bst = store_backup_step(job, 1, &done);
+            steps++;
+        }
+        unsigned char hdr[24] = { 0 };
+        int hfd = open(bk_ok, O_RDONLY);
+        ssize_t hn = (hfd >= 0) ? read(hfd, hdr, sizeof hdr) : -1;
+        struct stat st_bk;
+        int mode_ok = (hfd >= 0 && fstat(hfd, &st_bk) == 0 && (st_bk.st_mode & 0777) == 0600);
+        if (hfd >= 0) { (void)close(hfd); }
+        CHECK(bst == STORE_OK && done == 1 && steps >= 2 && hn == (ssize_t)sizeof hdr &&
+              hdr[18] == 1u && hdr[19] == 1u && mode_ok,
+              "v400 backup: incremental backup steps to DELETE mode (1,1) with 0600 (F549)");
+
+        (void)chmod(rodir, 0500);
+        sqlite3 *ro_db = NULL;
+        int ro_sql = sqlite3_open_v2(bk_ok, &ro_db, SQLITE_OPEN_READONLY, NULL);
+        if (ro_db != NULL) { (void)sqlite3_close(ro_db); }
+        store_t *bk_s = NULL;
+        store_status_t ro_open = store_open_existing(bk_ok, KEK, &bk_s);
+        store_status_t ro_ver = (ro_open == STORE_OK) ? store_audit_verify(bk_s) : STORE_ERR_IO;
+        if (bk_s != NULL) { store_close(bk_s); }
+        (void)chmod(rodir, 0700);
+        CHECK(ro_sql == SQLITE_OK && ro_open == STORE_OK && ro_ver == STORE_OK,
+              "v400 backup: incremental backup opens SQLITE_OPEN_READONLY and verifies on 0500 dir (F549)");
+
+        /* F549: abort mid-backup removes partial file. */
+        job = NULL;
+        done = 0;
+        CHECK(store_backup_begin(s, bk_abort, &job) == STORE_OK && job != NULL &&
+              access(bk_abort, F_OK) == 0,
+              "v400 backup: begin creates destination before abort (F549)");
+        store_backup_abort(job);
+        CHECK(access(bk_abort, F_OK) != 0,
+              "v400 backup: store_backup_abort unlinks partial backup (F549)");
+
+        /* F549 + F636: dirsync EIO fails store_backup_step and unlinks file. */
+        job = NULL;
+        done = 0;
+        bst = store_backup_begin(s, bk_eio, &job);
+        store_fault_arm_dirsync(EIO);
+        while (bst == STORE_OK && !done) {
+            bst = store_backup_step(job, 64, &done);
+        }
+        store_fault_arm_dirsync(0);
+        CHECK(bst == STORE_ERR_IO && access(bk_eio, F_OK) != 0,
+              "v400 backup: dirsync EIO fails incremental backup and unlinks file (F549)");
+
+        store_close(s);
+    }
+
     {
         char cmd[640];
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

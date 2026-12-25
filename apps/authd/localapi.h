@@ -62,4 +62,10 @@ static inline int authd_backup_name_is_sidecar(const char *path)
  * evloop_on_line_fn; `user` is the authd_app_t. */
 ev_action_t localapi_on_line(void *user, authd_slot_t *slot, const uint8_t *line, size_t len);
 
+/* Incremental online backup hooks (F549): registered via evloop_set_idle_step()
+ * and invoked from the daemon's on_close callback for LOCAL slots. */
+int  localapi_has_idle_work(void *user);
+void localapi_idle_step(void *user, uint64_t now_ms);
+void localapi_on_close(void *user, authd_slot_t *slot);
+
 #endif /* MLDSA_AUTHD_LOCALAPI_H */

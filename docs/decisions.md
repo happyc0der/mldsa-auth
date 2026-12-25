@@ -25626,3 +25626,49 @@ stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
    mutations bringing the suite to 1,064 mutations across 190 campaigns (189
    Linux + `v35`), reduced open register findings from 11 to 9, and updated
    spec v1.142 (errata 212–213).
+
+## V4-400 — Incremental online backup (`F549`), cached lookup + 64 MiB cache (`F151`), and non-blocking `RECOVERY-USE` reply floor (`F156`)
+
+1. **`F549` (`apps/authd/store/store.{h,c}`, `apps/authd/evloop.{h,c}`,
+   `apps/authd/authd_conn.h`, `apps/authd/localapi.{h,c}`,
+   `apps/authd/authd_main.c`, `deploy/RUNBOOK.md`,
+   `tests/test_authd_store.c`, `tests/test_authd_evloop.c`,
+   `tests/test_authd_localapi.c`):** added opaque `store_backup_job_t` with
+   `store_backup_begin()`, `store_backup_step()`, and `store_backup_abort()`
+   using SQLite's online backup API (`STORE_BACKUP_STEP_PAGES = 64`).
+   Pre-creates `dest_path` (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`, `0600`),
+   tracks `st_dev`/`st_ino`, sets `PRAGMA journal_mode=OFF` during copy and
+   resets `PRAGMA journal_mode=DELETE` after `sqlite3_backup_finish()` so
+   page-1 bytes 18/19 return to `1,1` for `SQLITE_OPEN_READONLY` opens on
+   read-only directories, fsyncs file and parent directory (honoring `F636`),
+   and unlinks on error or abort when `ours`. Kept `store_backup()`
+   (`VACUUM INTO`) intact for CLI/unit-test callers and all 9 anchors. Added
+   `evloop_set_idle_step()` and `slot->held` without changing `evloop_init()`'s
+   signature. `authd_main.c` enables `backup_incremental = 1` and wraps
+   `on_close` with `localapi_on_close()`; unit tests leave
+   `backup_incremental = 0` to keep the `v179:BC1/BC2` sync path verbatim.
+   Concurrent `BACKUP` returns `ERR code=busy`; peer disconnect aborts via
+   non-blocking `MSG_PEEK | MSG_DONTWAIT`.
+2. **`F151` (`apps/authd/store/store.c`, `tests/test_authd_store.c`):**
+   cached `stmt_lookup_active` on `store_t` (prepared after `tx_commit`,
+   reused via `sqlite3_reset`/`sqlite3_clear_bindings`, finalized before
+   `sqlite3_close`) preserving `v58:GA6` and `v64:TG1` SQL anchors verbatim via
+   `prepare_lookup_active()`. Set demand-allocated `PRAGMA cache_size=-65536`
+   (64 MiB cap, zero `mmap_size`, zero schema change) on daemon opens. Kept
+   `F151` `OPEN, mitigated` pending fresh `bench_decoy` measurement.
+3. **`F156` (`apps/authd/evloop.{h,c}`, `apps/authd/authd_config.{h,c}`,
+   `apps/authd/authd_conn.h`, `apps/authd/localapi.c`,
+   `apps/authd/authd_main.c`, `tests/fuzz/fuzz_authd_config.c`,
+   `tests/fuzz/dict/authd_config.dict`, `tests/test_authd_evloop.c`,
+   `tests/test_authd_localapi.c`, `tests/test_authd_cli.c`):** added
+   `recovery_fail_floor_ms` (default `250`, `0` or `50..5000`; `B_COUNT = 31 <=
+   32`) and `slot->reply_not_before_ms`. Outside `h_recovery_use()`,
+   `localapi_on_line()` holds the outbound reply when `recovery_kdf_calls`
+   increased and completion beat the floor. `evloop_run_once()` skips paced
+   slots in `poll()` until due to prevent POSIX `POLLHUP` busy-spin on
+   disconnected peers, and `evloop_wait_ms()` wakes promptly at the floor.
+4. **Campaign `v221` (`IB1–IB4`, `SC1`, `RF1–RF3`):** added 8 must-kill C
+   mutations bringing the suite to 1,072 mutations across 191 campaigns (190
+   Linux + `v35`), reduced open register findings from 9 to 7 (`F549` and
+   `F156` closed; `F151` kept `OPEN, mitigated`), and updated spec v1.143
+   (errata 214–215).

@@ -207,6 +207,15 @@ static int log_pseudonym(void *ctx, const uint8_t *id, size_t id_len,
     return (store_log_pseudonym((const store_t *)ctx, id, id_len, out) == STORE_OK) ? 0 : -1;
 }
 
+/* F549: abort any in-flight incremental backup owned by a closing LOCAL slot. */
+static void app_on_close(void *user, authd_slot_t *slot)
+{
+    if (slot != NULL && slot->kind == SLOT_KIND_LOCAL) {
+        localapi_on_close(user, slot);
+    }
+    authd_conn_on_close(user, slot);
+}
+
 static void usage(const char *prog)
 {
     authd_log_say(
@@ -613,6 +622,8 @@ int main(int argc, char **argv)
     app.ticket_ttl_s = RECOVERY_TICKET_TTL_S;
     app.recovery_use_per_sec = RECOVERY_USE_PER_SEC;
     app.recovery_use_burst = RECOVERY_USE_BURST;
+    app.recovery_fail_floor_ms = cfg.recovery_fail_floor_ms;
+    app.backup_incremental = 1;
     app.now_ms = now_ms();
     app.now_unix = wall_now(app.now_ms);
     app.started_ms = app.now_ms;
@@ -676,12 +687,13 @@ int main(int argc, char **argv)
     evloop_t ev;
     if (evloop_init(&ev, slots, (size_t)cfg.max_slots,
                     cfg.handshake_timeout_ms, cfg.idle_timeout_ms,
-                    authd_conn_on_frame, authd_conn_on_close, &app) != 0) {
+                    authd_conn_on_frame, app_on_close, &app) != 0) {
         authd_log_say("mldsa-authd: event loop init failed\n");
         goto listener_failed;
     }
     evloop_set_pre_hello_timeout(&ev, cfg.pre_hello_timeout_ms);
     evloop_set_pre_hello_evict(&ev, cfg.pre_hello_evict_grace_ms);
+    evloop_set_idle_step(&ev, localapi_has_idle_work, localapi_idle_step);
     app.ev = &ev;
     if (evloop_set_on_addr(&ev, authd_conn_on_addr) != 0) {
         authd_log_say("mldsa-authd: address callback init failed\n");

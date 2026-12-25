@@ -141,6 +141,7 @@ static int store_dirsync_fault_take(void)
 
 struct store {
     sqlite3 *db;
+    sqlite3_stmt *stmt_lookup_active;         /* cached hot-path lookup (F151) */
     uint8_t *key_audit;                       /* secure_mem, STORE_AUDIT_MAC_BYTES */
     uint8_t *key_log;                         /* secure_mem, STORE_LOG_KEY_BYTES */
     uint8_t store_id[STORE_STORE_ID_BYTES];
@@ -908,6 +909,19 @@ static store_status_t schema_version_known(const uint8_t ver[8], size_t len)
     return STORE_OK;
 }
 
+static int prepare_lookup_active(sqlite3 *db, sqlite3_stmt **out)
+{
+    /* Invariant 3: active key AND active device AND active user -- one query. */
+    return sqlite3_prepare_v2(db,
+            "SELECT dk.pk, u.user_id, u.role"
+            " FROM device_keys dk"
+            " JOIN devices d ON d.handle = dk.handle"
+            " JOIN users   u ON u.user_id = d.user_id"
+            " WHERE dk.handle = ?1 AND dk.status='active'"
+            "   AND d.status='active' AND u.status='active' LIMIT 1;",
+            -1, out, NULL);
+}
+
 static store_status_t open_impl(const char *path, const uint8_t kek[STORE_KEK_BYTES], int existing,
                                 store_t **out)
 {
@@ -1075,7 +1089,8 @@ static store_status_t open_impl(const char *path, const uint8_t kek[STORE_KEK_BY
         }
         if (exec_simple(s->db, "PRAGMA journal_mode=WAL;") != STORE_OK ||
             exec_simple(s->db, "PRAGMA synchronous=FULL;") != STORE_OK ||
-            exec_simple(s->db, "PRAGMA foreign_keys=ON;") != STORE_OK) {
+            exec_simple(s->db, "PRAGMA foreign_keys=ON;") != STORE_OK ||
+            exec_simple(s->db, "PRAGMA cache_size=-65536;") != STORE_OK) {
             r = STORE_ERR_DB;
             goto fail;
         }
@@ -1203,6 +1218,11 @@ static store_status_t open_impl(const char *path, const uint8_t kek[STORE_KEK_BY
         goto fail_tx;
     }
 
+    if (prepare_lookup_active(s->db, &s->stmt_lookup_active) != SQLITE_OK) {
+        r = STORE_ERR_DB;
+        goto fail;
+    }
+
     *out = s;
     return STORE_OK;
 
@@ -1244,6 +1264,10 @@ void store_close(store_t *s)
     if (s->key_log != NULL) {
         secure_mem_free(s->key_log, STORE_LOG_KEY_BYTES);
         s->key_log = NULL;
+    }
+    if (s->stmt_lookup_active != NULL) {
+        sqlite3_finalize(s->stmt_lookup_active);
+        s->stmt_lookup_active = NULL;
     }
     if (s->db != NULL) {
         sqlite3_close(s->db);
@@ -2238,17 +2262,17 @@ store_status_t store_lookup_active(const store_t *s,
     if (s == NULL || !id_ok(handle, handle_len) || pk_out == NULL) {
         return STORE_ERR_ARG;
     }
-    sqlite3_stmt *st = NULL;
-    /* Invariant 3: active key AND active device AND active user -- one query. */
-    if (sqlite3_prepare_v2(s->db,
-            "SELECT dk.pk, u.user_id, u.role"
-            " FROM device_keys dk"
-            " JOIN devices d ON d.handle = dk.handle"
-            " JOIN users   u ON u.user_id = d.user_id"
-            " WHERE dk.handle = ?1 AND dk.status='active'"
-            "   AND d.status='active' AND u.status='active' LIMIT 1;",
-            -1, &st, NULL) != SQLITE_OK) {
-        return STORE_ERR_DB;
+    sqlite3_stmt *st = s->stmt_lookup_active;
+    int own = 0;
+    if (st != NULL) {
+        if (sqlite3_reset(st) != SQLITE_OK || sqlite3_clear_bindings(st) != SQLITE_OK) {
+            return STORE_ERR_DB;
+        }
+    } else {
+        if (prepare_lookup_active(s->db, &st) != SQLITE_OK) {
+            return STORE_ERR_DB;
+        }
+        own = 1;
     }
     store_status_t r = STORE_OK;
     if (sqlite3_bind_blob(st, 1, handle, (int)handle_len, SQLITE_TRANSIENT) != SQLITE_OK) {
@@ -2271,7 +2295,12 @@ store_status_t store_lookup_active(const store_t *s,
             r = STORE_ERR_DB;
         }
     }
-    sqlite3_finalize(st);
+    if (own) {
+        sqlite3_finalize(st);
+    } else {
+        (void)sqlite3_reset(st);
+        (void)sqlite3_clear_bindings(st);
+    }
     return r;
 }
 
@@ -3765,6 +3794,214 @@ store_status_t store_backup(store_t *s, const char *dest_path)
         (void)unlink(dest_path);
     }
     return r;
+}
+
+/* --- incremental online backup (F549) ---------------------------------- */
+
+#define STORE_BACKUP_MAX_STEPS    1000000
+#define STORE_BACKUP_MAX_RESTARTS 64
+
+struct store_backup_job {
+    sqlite3        *dst;
+    sqlite3_backup *bk;
+    char           *dest_path;
+    struct stat     made;
+    int             ours;
+    int             restarts;
+    int             steps;
+    int             last_remaining;
+};
+
+static int backup_path_matches(const char *path, const struct stat *made)
+{
+    struct stat now_at;
+    return lstat(path, &now_at) == 0 &&
+           S_ISREG(now_at.st_mode) &&
+           now_at.st_dev == made->st_dev &&
+           now_at.st_ino == made->st_ino;
+}
+
+static void backup_job_cleanup(store_backup_job_t *job, int unlink_dest)
+{
+    if (job == NULL) {
+        return;
+    }
+    if (job->bk != NULL) {
+        (void)sqlite3_backup_finish(job->bk);
+        job->bk = NULL;
+    }
+    if (job->dst != NULL) {
+        (void)sqlite3_close(job->dst);
+        job->dst = NULL;
+    }
+    if (unlink_dest && job->ours && job->dest_path != NULL &&
+        backup_path_matches(job->dest_path, &job->made)) {
+        (void)unlink(job->dest_path);
+    }
+    free(job->dest_path);
+    free(job);
+}
+
+store_status_t store_backup_begin(store_t *s, const char *dest_path,
+                                  store_backup_job_t **out)
+{
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (s == NULL || dest_path == NULL || dest_path[0] == '\0' || out == NULL) {
+        return STORE_ERR_ARG;
+    }
+    store_backup_job_t *job = calloc(1, sizeof *job);
+    if (job == NULL) {
+        return STORE_ERR_IO;
+    }
+    const size_t path_len = strlen(dest_path);
+    job->dest_path = malloc(path_len + 1u);
+    if (job->dest_path == NULL) {
+        free(job);
+        return STORE_ERR_IO;
+    }
+    memcpy(job->dest_path, dest_path, path_len + 1u);
+    job->last_remaining = -1;
+
+    const int bfd = open(dest_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (bfd < 0) {
+        backup_job_cleanup(job, 0);
+        return STORE_ERR_IO;
+    }
+    if (fstat(bfd, &job->made) != 0) {
+        (void)close(bfd);
+        (void)unlink(dest_path);
+        backup_job_cleanup(job, 0);
+        return STORE_ERR_IO;
+    }
+    job->ours = 1;
+    if (fchmod(bfd, 0600) != 0) {
+        (void)close(bfd);
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    if (close(bfd) != 0) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    if (!backup_path_matches(dest_path, &job->made)) {
+        job->ours = 0;
+        backup_job_cleanup(job, 0);
+        return STORE_ERR_IO;
+    }
+    if (sqlite3_open_v2(dest_path, &job->dst, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    if (!backup_path_matches(dest_path, &job->made)) {
+        job->ours = 0;
+        backup_job_cleanup(job, 0);
+        return STORE_ERR_IO;
+    }
+    /* Avoid creating a temporary <dest>-journal file while copying pages. */
+    if (exec_simple(job->dst, "PRAGMA journal_mode=OFF;") != STORE_OK) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_DB;
+    }
+    job->bk = sqlite3_backup_init(job->dst, "main", s->db, "main");
+    if (job->bk == NULL) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_DB;
+    }
+    *out = job;
+    return STORE_OK;
+}
+
+store_status_t store_backup_step(store_backup_job_t *job, int pages_per_step,
+                                 int *done_out)
+{
+    if (done_out != NULL) {
+        *done_out = 0;
+    }
+    if (job == NULL || job->bk == NULL || job->dst == NULL) {
+        return STORE_ERR_ARG;
+    }
+    if (pages_per_step <= 0) {
+        pages_per_step = STORE_BACKUP_STEP_PAGES;
+    }
+    const int rc = sqlite3_backup_step(job->bk, pages_per_step);
+    job->steps++;
+    if (rc == SQLITE_OK || rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
+        const int rem = sqlite3_backup_remaining(job->bk);
+        if (job->last_remaining >= 0 && rem > job->last_remaining) {
+            job->restarts++;
+        }
+        if (rc == SQLITE_OK) {
+            job->last_remaining = rem;
+        }
+        if (job->steps >= STORE_BACKUP_MAX_STEPS ||
+            job->restarts >= STORE_BACKUP_MAX_RESTARTS) {
+            backup_job_cleanup(job, 1);
+            return STORE_ERR_IO;
+        }
+        return STORE_OK;
+    }
+    if (rc != SQLITE_DONE) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+
+    const int frc = sqlite3_backup_finish(job->bk);
+    job->bk = NULL;
+    if (frc != SQLITE_OK) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    /* WAL-mode source leaves page-1 header bytes 18/19 as 2,2; reset back to
+     * DELETE (1,1) so read-only opens work on read-only media/directories. */
+    if (exec_simple(job->dst, "PRAGMA journal_mode=DELETE;") != STORE_OK) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    const int crc = sqlite3_close(job->dst);
+    job->dst = NULL;
+    if (crc != SQLITE_OK) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+
+    const int fd = open(job->dest_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    struct stat now_at;
+    if (fstat(fd, &now_at) != 0 || !S_ISREG(now_at.st_mode) ||
+        now_at.st_dev != job->made.st_dev || now_at.st_ino != job->made.st_ino) {
+        (void)close(fd);
+        job->ours = 0;
+        backup_job_cleanup(job, 0);
+        return STORE_ERR_IO;
+    }
+    if (fchmod(fd, 0600) != 0 || fsync(fd) != 0) {
+        (void)close(fd);
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    if (close(fd) != 0) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    if (backup_fsync_parent_dir(job->dest_path) != 0) {
+        backup_job_cleanup(job, 1);
+        return STORE_ERR_IO;
+    }
+    backup_job_cleanup(job, 0);
+    if (done_out != NULL) {
+        *done_out = 1;
+    }
+    return STORE_OK;
+}
+
+void store_backup_abort(store_backup_job_t *job)
+{
+    backup_job_cleanup(job, 1);
 }
 
 store_status_t store_active_key_age(const store_t *s, const uint8_t *handle, size_t handle_len,

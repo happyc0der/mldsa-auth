@@ -1260,6 +1260,93 @@ static void served_late(authd_app_t *app)
     evloop_note_time(app->ev, app->now_ms);   /* F619: and the loop's deadlines count from now */
 }
 
+static void clear_backup_job(authd_app_t *app, int abort_job)
+{
+    if (app == NULL) {
+        return;
+    }
+    if (app->backup_slot != NULL && app->backup_slot->gen == app->backup_slot_gen) {
+        app->backup_slot->held = 0;
+    }
+    if (abort_job && app->backup_job != NULL) {
+        store_backup_abort(app->backup_job);
+    }
+    app->backup_job = NULL;
+    app->backup_slot = NULL;
+    app->backup_slot_gen = 0u;
+}
+
+static int backup_peer_gone(const authd_slot_t *slot)
+{
+    if (slot == NULL || slot->fd < 0) {
+        return 0;
+    }
+    uint8_t b = 0;
+    ssize_t r;
+    do {
+        r = recv(slot->fd, &b, 1u, MSG_PEEK | MSG_DONTWAIT);
+    } while (r < 0 && errno == EINTR);
+    if (r == 0) {
+        return 1;
+    }
+    return (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) ? 1 : 0;
+}
+
+int localapi_has_idle_work(void *user)
+{
+    const authd_app_t *app = (const authd_app_t *)user;
+    return (app != NULL && app->backup_job != NULL) ? 1 : 0;
+}
+
+void localapi_idle_step(void *user, uint64_t now_ms)
+{
+    authd_app_t *app = (authd_app_t *)user;
+    if (app == NULL || app->backup_job == NULL) {
+        return;
+    }
+    authd_slot_t *slot = app->backup_slot;
+    if (slot == NULL || slot->state != SLOT_ACTIVE || slot->gen != app->backup_slot_gen) {
+        clear_backup_job(app, 1);
+        return;
+    }
+    if (backup_peer_gone(slot)) {
+        clear_backup_job(app, 1);
+        evloop_close_slot(app->ev, slot);
+        return;
+    }
+    int done = 0;
+    store_backup_job_t *job = app->backup_job;
+    const store_status_t st = store_backup_step(job, STORE_BACKUP_STEP_PAGES, &done);
+    if (st != STORE_OK || done) {
+        /* store_backup_step() finalized/cleaned up and freed `job`. */
+        clear_backup_job(app, 0);
+        served_late(app);
+        if (app->ev != NULL && app->ev->idle_timeout_ms > 0u) {
+            const uint64_t base = (app->now_ms > now_ms) ? app->now_ms : now_ms;
+            slot->deadline_ms = base + (uint64_t)app->ev->idle_timeout_ms;
+        }
+        if (st != STORE_OK) {
+            (void)send_err(slot, "internal");
+        } else {
+            resp_t r;
+            resp_init(&r);
+            resp_add(&r, "OK\n");
+            (void)send_resp(slot, &r);
+        }
+    }
+}
+
+void localapi_on_close(void *user, authd_slot_t *slot)
+{
+    authd_app_t *app = (authd_app_t *)user;
+    if (app == NULL || slot == NULL || app->backup_job == NULL) {
+        return;
+    }
+    if (slot == app->backup_slot && slot->gen == app->backup_slot_gen) {
+        clear_backup_job(app, 1);
+    }
+}
+
 static ev_action_t h_backup(authd_app_t *app, authd_slot_t *slot, const req_t *req)
 {
     static const char *const allowed[] = { "path" };
@@ -1286,6 +1373,21 @@ static ev_action_t h_backup(authd_app_t *app, authd_slot_t *slot, const req_t *r
      * no copy of a store should carry any of the three endings. */
     if (authd_backup_name_is_sidecar((const char *)path)) {
         return send_err(slot, "malformed");
+    }
+    if (app->backup_incremental) {
+        if (app->backup_job != NULL) {
+            return send_err(slot, "busy");
+        }
+        store_backup_job_t *job = NULL;
+        const store_status_t bs = store_backup_begin(app->store, (const char *)path, &job);
+        if (bs != STORE_OK) {
+            return send_err(slot, "internal");
+        }
+        app->backup_job = job;
+        app->backup_slot = slot;
+        app->backup_slot_gen = slot->gen;
+        slot->held = 1;
+        return EV_ACTION_CONTINUE;
     }
     const store_status_t bs = store_backup(app->store, (const char *)path);
     served_late(app);
@@ -1753,12 +1855,23 @@ ev_action_t localapi_on_line(void *user, authd_slot_t *slot, const uint8_t *line
 
     for (size_t i = 0; i < n; i++) {
         if (strcmp(req.cmd, table[i].cmd) == 0) {
+            const uint64_t t0_ms = app->now_ms;
+            const uint64_t kdf_before = app->recovery_kdf_calls;
             const ev_action_t act = table[i].fn(app, slot, &req);
             /* F625: the slow hashes of a recovery command are time too. One
              * is under a second; a pass serves every site connection that is
              * readable, and seven issuing sixteen codes each are six. */
             if (table[i].fn == h_recovery_issue || table[i].fn == h_recovery_use) {
                 served_late(app);
+            }
+            /* F156: non-blocking reply floor after RECOVERY-USE runs KDF work
+             * so other slots keep being served during the pacing window. */
+            if (table[i].fn == h_recovery_use && app->recovery_fail_floor_ms > 0u &&
+                app->recovery_kdf_calls > kdf_before && slot->state == SLOT_ACTIVE) {
+                const uint64_t due = t0_ms + (uint64_t)app->recovery_fail_floor_ms;
+                if (due > app->now_ms) {
+                    slot->reply_not_before_ms = due;
+                }
             }
             g_serving_cmd = "?";      /* req is this frame's; nothing may keep it */
             return act;

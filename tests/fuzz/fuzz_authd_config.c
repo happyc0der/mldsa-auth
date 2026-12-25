@@ -125,6 +125,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
         FUZZ_ASSERT(cfg.max_logins_per_handle_per_min <= AUTHD_MAX_LOGINS_PER_HANDLE_MAX,
                     "max_logins_per_handle_per_min out of range on OK");
+        FUZZ_ASSERT(cfg.recovery_fail_floor_ms == 0u ||
+                        (cfg.recovery_fail_floor_ms >= AUTHD_RECOVERY_FAIL_FLOOR_MS_MIN &&
+                         cfg.recovery_fail_floor_ms <= AUTHD_RECOVERY_FAIL_FLOOR_MS_MAX),
+                    "recovery_fail_floor_ms out of range on OK");
         FUZZ_ASSERT(cfg.idle_timeout_ms >= AUTHD_TIMEOUT_MS_MIN &&
                         cfg.idle_timeout_ms <= AUTHD_TIMEOUT_MS_MAX,
                     "idle_timeout_ms out of range on OK");
@@ -246,7 +250,8 @@ void fuzz_target_seeds(fuzz_emit_fn emit, void *ctx) {
              "site_socket = /run/s.sock\nadmin_socket = /run/a.sock\nsite_uids = 33,1001\nadmin_uids = 0\n"
              "max_local_slots = 64\nrotation_due_age_s = 315360000\n"
              "pre_hello_timeout_ms = 100\npre_hello_evict_grace_ms = 100\n"
-             "replay_ledger_slots = 2048\nmax_logins_per_handle_per_min = 60\n");
+             "replay_ledger_slots = 2048\nmax_logins_per_handle_per_min = 60\n"
+             "recovery_fail_floor_ms = 250\n");
     emit_str(emit, ctx, "local-slots-over",
              "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = s\nlisten_port = 1\n"
              "max_local_slots = 65\n");

@@ -1,0 +1,8 @@
+IB1|^test_authd_store$|v400 backup: incremental backup steps to DELETE mode (1,1) with 0600 (F549)
+IB2|^test_authd_localapi$|v400 backup: concurrent BACKUP returns ERR code=busy (F549)
+IB3|^test_authd_store$|v400 backup: store_backup_abort unlinks partial backup (F549)
+IB4|^test_authd_store$|v400 backup: dirsync EIO fails incremental backup and unlinks file (F549)
+SC1|^test_authd_store$|v400 lookup: cached stmt_lookup_active handles repeated hits, misses, and revokes (F151)
+RF1|^test_authd_evloop$|v400-pace: disconnected paced slot skipped by poll() with no POLLHUP spin (F156)
+RF2|^test_authd_localapi$|v400 floor: RECOVERY-USE with KDF arms reply_not_before_ms = t0 + floor (F156)
+RF3|^test_authd_localapi$|v400 floor: malformed did not arm reply_not_before_ms (F156)

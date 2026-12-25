@@ -2955,6 +2955,195 @@ static void test_v399_pre_hello_and_evict(void)
     }
 }
 
+static int g_v400_work_left = 0;
+static int g_v400_steps = 0;
+static int g_v400_closed = 0;
+static authd_slot_t *g_v400_held_slot = NULL;
+
+static int v400_has_work(void *user)
+{
+    (void)user;
+    return g_v400_work_left > 0;
+}
+
+static void v400_idle_step(void *user, uint64_t now_ms)
+{
+    (void)user; (void)now_ms;
+    g_v400_steps++;
+    if (g_v400_work_left > 0) {
+        g_v400_work_left--;
+    }
+    if (g_v400_work_left == 0 && g_v400_held_slot != NULL) {
+        g_v400_held_slot->held = 0;
+        g_v400_held_slot->deadline_ms = now_ms + 2000u;
+        (void)conn_io_queue(&g_v400_held_slot->io, (const uint8_t *)"OK\n", 3u);
+        g_v400_held_slot = NULL;
+    }
+}
+
+static ev_action_t v400_on_line(void *user, authd_slot_t *slot, const uint8_t *line, size_t len)
+{
+    (void)user; (void)len;
+    if (line[0] == 'P') {
+        (void)conn_io_queue(&slot->io, (const uint8_t *)"PACE\n", 5u);
+        slot->reply_not_before_ms = 1250u;
+    } else if (line[0] == 'B') {
+        g_v400_work_left = 2;
+        g_v400_held_slot = slot;
+        slot->held = 1;
+    } else {
+        (void)conn_io_queue(&slot->io, (const uint8_t *)"PONG\n", 5u);
+    }
+    return EV_ACTION_CONTINUE;
+}
+
+static void v400_on_close(void *user, authd_slot_t *slot)
+{
+    (void)user;
+    if (slot == g_v400_held_slot) {
+        g_v400_work_left = 0;
+        g_v400_held_slot = NULL;
+        g_v400_closed++;
+    }
+}
+
+static uint64_t wall_now_ms(void)
+{
+    struct timeval tv;
+    (void)gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000u + (uint64_t)(tv.tv_usec / 1000);
+}
+
+static void test_v400_pacing_and_idle_step(void)
+{
+    /* 1. reply_not_before_ms holds reply until due, serves other slots
+     * concurrently, and avoids POLLHUP busy-spin on disconnected peer. */
+    {
+        enum { NSLOTS = 2, NLOCAL = 4 };
+        static authd_slot_t slots[NSLOTS];
+        static authd_slot_t local_slots[NLOCAL];
+        evloop_t ev;
+        char dir[] = "/tmp/evloop-v400-XXXXXX";
+        CHECK(mkdtemp(dir) != NULL, "v400: mkdtemp");
+        char sp[256];
+        snprintf(sp, sizeof sp, "%s/s.sock", dir);
+        int lfd = -1;
+        CHECK(listener_open_unix(sp, 8, LISTENER_MODE_PRIVATE, &lfd) == LISTENER_OK &&
+              evloop_init(&ev, slots, NSLOTS, 5000u, 20000u, on_frame, v400_on_close, NULL) == 0 &&
+              evloop_set_local(&ev, local_slots, NLOCAL, v400_on_line) == 0 &&
+              evloop_add_local_listener(&ev, lfd, NULL, 0u, 1) == 0,
+              "v400-pace: init");
+        evloop_set_idle_step(&ev, v400_has_work, v400_idle_step);
+
+        int c1 = socket(AF_UNIX, SOCK_STREAM, 0), c2 = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        memcpy(a.sun_path, sp, strlen(sp) + 1u);
+        CHECK(connect(c1, (struct sockaddr *)&a, sizeof a) == 0 &&
+              connect(c2, (struct sockaddr *)&a, sizeof a) == 0,
+              "v400-pace: connect");
+        (void)fcntl(c1, F_SETFL, O_NONBLOCK);
+        (void)fcntl(c2, F_SETFL, O_NONBLOCK);
+        (void)PUMP_UNTIL(&ev, 1000u, evloop_local_active(&ev) == 2u);
+
+        CHECK(write(c1, "P\n", 2u) == 2, "v400-pace: send paced request");
+        (void)PUMP_UNTIL(&ev, 1000u, local_slots[0].reply_not_before_ms == 1250u ||
+                                     local_slots[1].reply_not_before_ms == 1250u);
+        CHECK(evloop_wait_ms(&ev, 1000u, 1000) == 250,
+              "v400-pace: evloop_wait_ms wakes at reply_not_before_ms (F156)");
+
+        /* Second slot is served immediately while first is held. */
+        CHECK(write(c2, "Q\n", 2u) == 2, "v400-pace: send concurrent request");
+        char buf[32] = { 0 };
+        ssize_t n2 = -1;
+        for (int i = 0; i < 50 && n2 <= 0; i++) {
+            (void)evloop_run_once(&ev, 5, 1050u);
+            n2 = read(c2, buf, sizeof buf - 1u);
+        }
+        CHECK(n2 == 5 && memcmp(buf, "PONG\n", 5u) == 0,
+              "v400-pace: concurrent slot served during reply_not_before_ms hold (F156)");
+        CHECK(read(c1, buf, sizeof buf - 1u) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK),
+              "v400-pace: paced reply held before due time (F156)");
+
+        /* Disconnect c1 during hold: poll() must NOT busy-spin on POLLHUP. */
+        (void)close(c1);
+        const uint64_t t0 = wall_now_ms();
+        const int act = evloop_run_once(&ev, 40, 1100u);
+        const uint64_t dt = wall_now_ms() - t0;
+        CHECK(act == 0 && dt >= 20u,
+              "v400-pace: disconnected paced slot skipped by poll() with no POLLHUP spin (F156)");
+
+        /* Once due arrives, paced slot is polled again and closes on hangup
+         * while c2 stays open. */
+        (void)evloop_run_once(&ev, 5, 1250u);
+        (void)evloop_run_once(&ev, 5, 1250u);
+        CHECK(evloop_local_active(&ev) == 1u,
+              "v400-pace: disconnected paced slot cleaned up once due (F156)");
+
+        (void)close(c2);
+        evloop_close_all(&ev);
+        (void)close(lfd);
+        (void)unlink(sp);
+        (void)rmdir(dir);
+    }
+
+    /* 2. Held backup slot steps via on_idle_step and notifies on_close. */
+    {
+        enum { NSLOTS = 2, NLOCAL = 2 };
+        static authd_slot_t slots[NSLOTS];
+        static authd_slot_t local_slots[NLOCAL];
+        evloop_t ev;
+        char dir[] = "/tmp/evloop-v400b-XXXXXX";
+        CHECK(mkdtemp(dir) != NULL, "v400-idle: mkdtemp");
+        char sp[256];
+        snprintf(sp, sizeof sp, "%s/s.sock", dir);
+        int lfd = -1;
+        g_v400_work_left = 0; g_v400_steps = 0; g_v400_closed = 0; g_v400_held_slot = NULL;
+        CHECK(listener_open_unix(sp, 8, LISTENER_MODE_PRIVATE, &lfd) == LISTENER_OK &&
+              evloop_init(&ev, slots, NSLOTS, 5000u, 2000u, on_frame, v400_on_close, NULL) == 0 &&
+              evloop_set_local(&ev, local_slots, NLOCAL, v400_on_line) == 0 &&
+              evloop_add_local_listener(&ev, lfd, NULL, 0u, 1) == 0,
+              "v400-idle: init");
+        evloop_set_idle_step(&ev, v400_has_work, v400_idle_step);
+
+        int c1 = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        memcpy(a.sun_path, sp, strlen(sp) + 1u);
+        CHECK(connect(c1, (struct sockaddr *)&a, sizeof a) == 0, "v400-idle: connect");
+        (void)fcntl(c1, F_SETFL, O_NONBLOCK);
+        (void)PUMP_UNTIL(&ev, 1000u, evloop_local_active(&ev) == 1u);
+
+        CHECK(write(c1, "B\n", 2u) == 2, "v400-idle: send backup");
+        (void)PUMP_UNTIL(&ev, 1000u, g_v400_steps >= 1);
+        CHECK(g_v400_work_left == 1 && local_slots[0].held == 1 &&
+              evloop_wait_ms(&ev, 1000u, 1000) == 0,
+              "v400-idle: held slot steps once per turn with 0 wait (F549)");
+        (void)evloop_run_once(&ev, 50, 5000u);   /* past idle deadline while held */
+        char buf[32] = { 0 };
+        ssize_t n = -1;
+        for (int i = 0; i < 20 && n <= 0; i++) {
+            (void)evloop_run_once(&ev, 5, 5000u);
+            n = read(c1, buf, sizeof buf - 1u);
+        }
+        CHECK(g_v400_steps == 2 && n == 3 && memcmp(buf, "OK\n", 3u) == 0,
+              "v400-idle: held slot survives idle sweep and replies OK when done (F549)");
+
+        /* Close while held calls on_close and clears work. */
+        CHECK(write(c1, "B\n", 2u) == 2, "v400-idle: send second backup");
+        (void)PUMP_UNTIL(&ev, 5000u, g_v400_held_slot != NULL);
+        evloop_close_all(&ev);
+        CHECK(g_v400_closed == 1 && g_v400_work_left == 0,
+              "v400-idle: closing held slot fires on_close and cleans up (F549)");
+        (void)close(c1);
+        (void)close(lfd);
+        (void)unlink(sp);
+        (void)rmdir(dir);
+    }
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -3010,6 +3199,7 @@ int main(void)
     test_v385_tcp_cap_and_refuse_throttle();
     test_v396_loopback_ratelimit();
     test_v399_pre_hello_and_evict();
+    test_v400_pacing_and_idle_step();
     printf("%s: test_authd_evloop (%d checks)\n", g_fail ? "FAIL" : "PASS", g_checks);
     return g_fail ? 1 : 0;
 }

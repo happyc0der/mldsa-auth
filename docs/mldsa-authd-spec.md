@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.142, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397/V4-398/V4-399)
+# mldsa-authd — deployment specification (v1.143, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397/V4-398/V4-399/V4-400)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -745,7 +745,14 @@ whatever the operator's status, as `REVOKE-DEVICE` does.
 working directory, so a caller should give an absolute one. The daemon creates
 the file itself, mode 0600, and after the copy checks that the path is still
 that file before setting its mode on it (erratum 128); a path that has become
-anything else fails the backup and is left as it is.
+anything else fails the backup and is left as it is. Since v1.143 (erratum
+214), the daemon copies the store incrementally across event-loop turns via
+SQLite's online backup API (64 pages per turn), resetting the finished file's
+journal mode from `WAL` to `DELETE` and fsyncing both file and parent
+directory before answering `OK`. Other local and protocol requests continue to
+be served while the backup advances; a concurrent `BACKUP` answers
+`ERR code=busy`, and peer disconnect or daemon shutdown aborts the job and
+unlinks the partial file.
 
 **The proxy-facing listener** (§7.1) is the third Unix socket: mode **0660**,
 group `mldsa-authd`, as `site.sock` (erratum 134), with its own uid allowlist
@@ -1129,7 +1136,12 @@ this restores one, about 9% of a core at the spec's cost (erratum 59).
 `ERR code=locked`; the lockout is read before the codes are tried, so no
 guess counts while locked. Codes issued before erratum 57 (one
 `crypto_pwhash_str` salt per code) still verify, one computation each, until
-the next `RECOVERY-ISSUE` supersedes them.
+the next `RECOVERY-ISSUE` supersedes them. Since v1.143 (erratum 215), after
+`RECOVERY-USE` performs KDF work the daemon holds the reply non-blockingly on
+that connection until `recovery_fail_floor_ms` (default `250` ms; `0` or
+`50..5000`) after the request started, while continuing to serve other
+connections and skipping the held slot in `poll()` so a disconnected peer
+cannot busy-spin (F156).
 
 **Re-issuing supersedes.** A second `RECOVERY-ISSUE` marks the previous
 generation used (`used_from='superseded'`, never deleted) in the same
@@ -2157,10 +2169,11 @@ The binary is built Release with `-fPIE -pie -Wl,-z,relro -Wl,-z,now
 | Pre-`ClientHello` eviction grace | `pre_hello_evict_grace_ms`, default 1500 ms (`0` disables, else 100..600000 ms; erratum 212) | §7.2 |
 | Replay-ledger capacity | `replay_ledger_slots`, default `0` (`max(min(max_slots, 2048), 1024)`, capped at 2048; explicit `min(max_slots, 2048)..2048`; erratum 213) | §7.3, §17 |
 | Post-verify logins per handle per minute | `max_logins_per_handle_per_min`, default 60 (`0` disables, else 1..10000; erratum 213) | §6.5, §7.3 |
+| `RECOVERY-USE` reply floor | `recovery_fail_floor_ms`, default 250 ms (`0` disables, else 50..5000 ms; erratum 215) | §10.3, §17 |
 
 `rotation_due_age_s`, `max_rotations_per_day`, `pin_floor_us`,
 `pre_hello_timeout_ms`, `pre_hello_evict_grace_ms`, `replay_ledger_slots`,
-`max_logins_per_handle_per_min`,
+`max_logins_per_handle_per_min`, `recovery_fail_floor_ms`,
 `max_conns_per_addr`, `rate_per_min` and `rate_burst`, and
 `rate_global_per_sec` are **operator policy with a documented default**, not
 protocol constants: this document fixes no rate limit, and a deployment that
@@ -3240,3 +3253,10 @@ From the defensive review of the reference site:
 |---|---|---|---|
 | 212 | 7.2, 15, 17 | Added `pre_hello_timeout_ms` (default `3000`, `0` or `100..600000`, explicit `<= handshake_timeout_ms`; implicit default clamps to `handshake_timeout_ms` when `< 3000`) and `pre_hello_evict_grace_ms` (default `1500`, `0` or `100..600000`). On first `on_frame` dispatch (`frame_seen = 1`), unestablished slots promote `deadline_ms` to `hs_deadline_ms` (which shifts with `deaf_ms`). When the protocol pool is full (never on `tcp_cap` refusal or local pool), oldest `SLOT_ACTIVE && !established && !frame_seen` slot aged `>= pre_hello_evict_grace_ms` (preferring `conn_io_pending == 0`) is closed with throttled WARN `evicted-pre-hello` | Bounds silent pre-ClientHello slot holding and lets new arrivals evict stale silent slots without disrupting active handshakes (F910) |
 | 213 | 6.5, 15, 17 | Added `replay_ledger_slots` (default `0` -> `max(min(max_slots, 2048), 1024)` capped at `2048`; explicit nonzero `min(max_slots, 2048)..2048`) and `max_logins_per_handle_per_min` (default `60`, `0..10000`, `0` = disabled) enforced in a 4-way set-associative `256 x 4` (`1024`-entry) SipHash-2-4 table over a `60000` ms window strictly after `ClientAuth` verifies and the active key is re-checked, and before `issue_login_code()`/`logins_issued++`/`ratelimit_refund_for()`. Exceeding emits throttled WARN `login-rate-limited` and sealed `ERROR(0x04)`; `client_core.c` treats `0x04` in `LOGIN_CODE`'s place as `CC_ERR_UNANSWERED` (`"login rate-limited"`) | Decouples replay ledger capacity from `max_slots` and prevents a single enrolled handle from exhausting the replay ledger via refunded logins (F911) |
+
+### Revision v1.143 (V4-400)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 214 | 8, 9 | `BACKUP` in the daemon now copies incrementally across event-loop turns using SQLite's online backup API (`store_backup_begin`/`step`/`abort`, 64 pages per turn), pre-creating `dest_path` (`O_CREAT \| O_EXCL \| O_NOFOLLOW`, `0600`), verifying `st_dev`/`st_ino`, setting `PRAGMA journal_mode=OFF` during copy and `PRAGMA journal_mode=DELETE` after `sqlite3_backup_finish`, fsyncing the file and parent directory (obeying `F636`), answering `ERR code=busy` to concurrent `BACKUP`, and aborting/unlinking on peer disconnect or slot close. `store_backup()` (`VACUUM INTO`) remains unchanged for CLI and unit-test callers | Eliminates event-loop blocking during store backups so site and admin requests keep being served and `WATCHDOG=1` ticks between turns (F549) |
+| 215 | 10.3, 17 | Added `recovery_fail_floor_ms` (default `250`, `0` or `50..5000`). Outside `h_recovery_use()`, when `RECOVERY-USE` executes KDF work (`recovery_kdf_calls` increased) and the reply completes faster than the floor, the loop holds the slot's outbound reply until `t0_ms + recovery_fail_floor_ms` without blocking other connections, skipping the paced slot in `poll()` until due so a disconnected peer cannot busy-spin on `POLLHUP` | Closes the sub-millisecond timing distinction between unknown/no-code and active-user recovery refusals without blocking the event loop or issuing fake durable writes (F156) |

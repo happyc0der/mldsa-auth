@@ -46,13 +46,15 @@ _Static_assert(AUTHD_REPLAY_LEDGER_MAX == HANDSHAKE_PENDING_EXT_MAX,
 #define K_PRE_HELLO_EVICT_MS "pre_hello_evict_grace_ms"
 #define K_REPLAY_LEDGER "replay_ledger_slots"
 #define K_MAX_LOGINS_HANDLE "max_logins_per_handle_per_min"
+#define K_REC_FAIL_FLOOR "recovery_fail_floor_ms"
 
 /* bit index per key, for duplicate and missing detection */
 enum { B_STORE, B_KEY, B_PASS, B_SERVER_ID, B_UNIX, B_PORT, B_SLOTS, B_HS_MS, B_IDLE_MS, B_BUCKET,
        B_SITE_SOCK, B_ADMIN_SOCK, B_SITE_UIDS, B_ADMIN_UIDS, B_LOCAL_SLOTS, B_ROT_AGE,
        B_PROXY_UIDS, B_PROXY_PROTO, B_RATE_MIN, B_RATE_BURST, B_RATE_GLOBAL, B_MAX_CONNS,
        B_LOG_IDS, B_LOG_IP, B_PIN_FLOOR_US, B_MAX_ROT_DAY,
-       B_PRE_HELLO_MS, B_PRE_HELLO_EVICT_MS, B_REPLAY_LEDGER, B_MAX_LOGINS_HANDLE, B_COUNT };
+       B_PRE_HELLO_MS, B_PRE_HELLO_EVICT_MS, B_REPLAY_LEDGER, B_MAX_LOGINS_HANDLE,
+       B_REC_FAIL_FLOOR, B_COUNT };
 
 /* `seen` is a uint32_t, so the key count is a compile-time invariant rather
  * than something a future key silently overflows. */
@@ -89,6 +91,7 @@ void authd_config_defaults(authd_config_t *out)
     out->idle_timeout_ms = 60000u;
     out->replay_ledger_slots = 0u;
     out->max_logins_per_handle_per_min = AUTHD_MAX_LOGINS_PER_HANDLE_DEFAULT;
+    out->recovery_fail_floor_ms = AUTHD_RECOVERY_FAIL_FLOOR_MS_DEFAULT;
     out->pad_bucket = SESSION_PAD_BUCKET_DEFAULT;
     out->rotation_due_age_s = AUTHD_ROTATION_AGE_DEFAULT;
     out->pin_floor_us = AUTHD_PIN_FLOOR_US_DEFAULT;
@@ -334,6 +337,7 @@ authd_config_status_t authd_config_parse(const uint8_t *buf, size_t len,
         else if (key_is(k, kn, K_PRE_HELLO_EVICT_MS)) { bit = B_PRE_HELLO_EVICT_MS; }
         else if (key_is(k, kn, K_REPLAY_LEDGER)) { bit = B_REPLAY_LEDGER; }
         else if (key_is(k, kn, K_MAX_LOGINS_HANDLE)) { bit = B_MAX_LOGINS_HANDLE; }
+        else if (key_is(k, kn, K_REC_FAIL_FLOOR)) { bit = B_REC_FAIL_FLOOR; }
         else {
             if (err_line != NULL) { *err_line = line_no; }
             return AUTHD_CFG_ERR_UNKNOWN_KEY;
@@ -438,6 +442,12 @@ authd_config_status_t authd_config_parse(const uint8_t *buf, size_t len,
             r = parse_u32(v, vn, 0u, AUTHD_REPLAY_LEDGER_MAX, &cfg.replay_ledger_slots);
         } else if (bit == B_MAX_LOGINS_HANDLE) {
             r = parse_u32(v, vn, 0u, AUTHD_MAX_LOGINS_PER_HANDLE_MAX, &cfg.max_logins_per_handle_per_min);
+        } else if (bit == B_REC_FAIL_FLOOR) {
+            r = parse_u32(v, vn, 0u, AUTHD_RECOVERY_FAIL_FLOOR_MS_MAX, &u);
+            if (r == AUTHD_CFG_OK && u != 0u && u < AUTHD_RECOVERY_FAIL_FLOOR_MS_MIN) {
+                r = AUTHD_CFG_ERR_RANGE;
+            }
+            if (r == AUTHD_CFG_OK) { cfg.recovery_fail_floor_ms = u; }
         } else {
             r = parse_u32(v, vn, 1u, SESSION_PAD_BUCKET_MAX, &u);
             if (r == AUTHD_CFG_OK) {

@@ -509,6 +509,25 @@ store_status_t store_audit_tail_check(const store_t *s);
 /* Consistent snapshot via `VACUUM INTO` to `dest_path` (must not exist). */
 store_status_t store_backup(store_t *s, const char *dest_path);
 
+/* Incremental WAL-safe SQLite Online Backup (F549). Callers drive the copy
+ * across event-loop turns with store_backup_step() so other connections keep
+ * being served. Caller must finish or abort an active job before calling
+ * store_close(s).
+ *
+ * Ownership contract:
+ *   - store_backup_step() returning STORE_OK with *done_out == 0 keeps `job`
+ *     alive; call store_backup_step() again or store_backup_abort().
+ *   - store_backup_step() returning STORE_OK with *done_out == 1, or any
+ *     error status, finalizes/cleans up (unlinking dest_path if created by
+ *     this job) and frees `job`. */
+#define STORE_BACKUP_STEP_PAGES 64
+typedef struct store_backup_job store_backup_job_t;
+store_status_t store_backup_begin(store_t *s, const char *dest_path,
+                                  store_backup_job_t **out);
+store_status_t store_backup_step(store_backup_job_t *job, int pages_per_step,
+                                 int *done_out);
+void store_backup_abort(store_backup_job_t *job);
+
 /* V4-315, F541: `fn(ctx)` is called again and again while store_backup
  * copies, about every STORE_BACKUP_TICK_OPS steps of SQLite's machine, and at
  * no other time. The copy runs inside one call, for as long as the store is

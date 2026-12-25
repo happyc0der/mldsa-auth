@@ -51,7 +51,7 @@ system, which decides who may enroll.
 2. [The threat model](../v4/threat-model.md) and [the audit
    register](../v4/audit.md). 925 findings (F0–F925), with severity, evidence and
    disposition; no F16 was ever assigned. The open ones are listed below.
-3. The two specifications. The deployment spec's §20 lists 213 errata, each
+3. The two specifications. The deployment spec's §20 lists 215 errata, each
    citing the finding that forced it.
 4. [REPRODUCE.md](REPRODUCE.md): how to re-run every result, and where CI
    and the nightly run them on Linux.
@@ -62,7 +62,7 @@ system, which decides who may enroll.
 
 - **Tests** are named checks, not exit codes. The suite is 70 tests with the
   browser client, run under ASan and UBSan on Linux and macOS in CI.
-- **Mutations**: 1064 committed defects in 190 campaigns, each of which must be
+- **Mutations**: 1072 committed defects in 191 campaigns, each of which must be
   caught *by a named check*. The nightly runs all of them. Since V4-14a a
   mutation the compiler refuses no longer counts as caught unless the
   compiler is the check; that change found two properties no test had been
@@ -96,7 +96,7 @@ page said only F91 until V4-38, F120):
 | F15 | Info | v1's x86_64 performance target was never measured on x86_64, and v1's code is gone, so it cannot be |
 | F17 | Med | Req 4.9 (no secret-dependent control flow) is partly pinned: since V4-15b a gate fails if a constant-time comparison site stops using one, but nothing measures timing. Req 4.8, its other half, closed in V4-11. Since V4-65 one path is measured, §7.3's decoy flow (`bench_decoy`), and it found F135 |
 
-Nine more are open in the register, each with its reasons there. This list
+Seven more are open in the register, each with its reasons there. This list
 was missing all of them until V4-266, and since V4-268
 `tools/audit/check_claim_map.py` fails if a row the register marks OPEN has
 no row here:
@@ -105,12 +105,10 @@ no row here:
 |---|---|---|
 | F892 | Med | The identity key signs a bare 32-byte digest under an empty ML-DSA context, and `mldsa_sign` is exported: a program of the owner's that also signs a peer's challenges with that key signs handshakes for whoever asks. Nothing in the daemon does. Since V4-379 [docs/library.md](../library.md) states the rule (the identity key signs handshakes and nothing else). Since V4-380 `mldsa_sign_ctx` and `mldsa_verify_ctx` are the functions for a program's own signatures, and neither kind of signature is accepted as the other. The owner's: whether the handshake's own signature takes a context, which changes the wire |
 | F893 | Info | What the library does not do for a linking program (plain exported names, CMake targets, no version macro, silent `RLIMIT_MEMLOCK` failure, etc.) is recorded in [docs/library.md](../library.md); symbol prefix, version number, and liboqs external-project packaging remain owner choices |
-| F151 | Low | Lookups that overrun F135's time floor (10 µs since V4-85) are 2.5–5× more frequent for enrolled handles in a 20,000-device store; overruns are not hidden |
+| F151 | Low | Lookups that overrun F135's time floor (10 µs since V4-85) are mitigated in V4-400 (cached `stmt_lookup_active` + 64 MiB demand-allocated `PRAGMA cache_size`): `bench_decoy` (`n=4000`) measures `1.04 µs` real vs `0.79 µs` unknown/revoked, `31 / 17 / 20` overruns at 10 µs (`max \|t\| = 6.47` in-process, `1.34` end-to-end); stays open for residual OS-scheduler tail overruns |
 | F152 | Info | ML-DSA verify time depends slightly on the public key (~40 ns in process; not distinguishable end to end); public-key data, not secret |
-| F156 | Low | A known user's recovery refusal is still tens of microseconds slower than an unknown user's: it lists the codes and writes the failure count, which an unknown user's does not |
 | F148 | Info | `handshake_*_init` on a context still in use returns OK and orphans its secrets; the header requires fresh or wiped storage and every in-tree caller complies |
 | F435 | Low | A failed allocation in liboqs's SHA-3 exits the daemon; the runbook names its line since V4-306; nothing in this code can catch it |
-| F549 | Low | A site request given up on during a long backup is still carried out when the copy ends (a recovery code can be spent with nobody to read the answer), and so is an `authd_admin` command that timed out (F569); the runbook says so; recommended: the daemon refuses a state-changing line whose peer has hung up, or the backup is copied across turns |
 | F451 | Low | The three tools word the same faults differently; recommended: one word per fault. `authd_client` exits 3 for an unusable key since V4-312 |
 
 The other four were closed in V4-14d. **F95** and **F96** were wording:

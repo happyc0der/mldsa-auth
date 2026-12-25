@@ -1263,7 +1263,7 @@ try {
 
   // --- F453: recentRecovery notice, recovery-ack auth/CSRF, revokeAll -------
   {
-    const { port: fp, sessions: fs } = await start({ recoveryNoticeTtlMs: 500, recoveryNoticeMax: 2 });
+    const { port: fp, sessions: fs } = await start({ recoveryNoticeTtlMs: 1500, recoveryNoticeMax: 2 });
     const fb = `http://127.0.0.1:${fp}`;
     const fget = (path, sid) => fetch(`${fb}${path}`, { headers: sid ? { Cookie: `sid=${sid}` } : {} });
     const fpost = (path, obj, sid, extraHeaders = {}) => fetch(`${fb}${path}`, {
@@ -1331,7 +1331,7 @@ try {
     const beforeTtl = await (await fget('/api/me', rLoggedIn2)).json();
     check(beforeTtl.recentRecovery !== null && beforeTtl.recentRecovery.revokedAll === true,
           'f453: new device session sees revokedAll=true notice before TTL');
-    await sleep(600);
+    await sleep(1700);
     const afterTtl = await (await fget('/api/me', rLoggedIn2)).json();
     check(afterTtl.recentRecovery === null, 'f453: recentRecovery expires after TTL');
     void fs;

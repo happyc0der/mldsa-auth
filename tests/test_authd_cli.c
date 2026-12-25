@@ -3765,6 +3765,43 @@ static void test_v399_config(void)
     }
 }
 
+static void test_v400_config(void)
+{
+    static const char BASE[] =
+        "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n";
+    authd_config_t cfg;
+    size_t line = 0;
+
+    CHECK(authd_config_parse((const uint8_t *)BASE, strlen(BASE), &cfg, &line) == AUTHD_CFG_OK &&
+          cfg.recovery_fail_floor_ms == 250u,
+          "v400 cfg: recovery_fail_floor_ms defaults to 250 (F156)");
+
+    const char *ok_zero =
+        "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+        "recovery_fail_floor_ms = 0\n";
+    const char *bad_lo =
+        "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+        "recovery_fail_floor_ms = 49\n";
+    const char *ok_lo =
+        "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+        "recovery_fail_floor_ms = 50\n";
+    const char *ok_hi =
+        "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+        "recovery_fail_floor_ms = 5000\n";
+    const char *bad_hi =
+        "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+        "recovery_fail_floor_ms = 5001\n";
+    CHECK(authd_config_parse((const uint8_t *)ok_zero, strlen(ok_zero), &cfg, &line) == AUTHD_CFG_OK &&
+          cfg.recovery_fail_floor_ms == 0u &&
+          authd_config_parse((const uint8_t *)bad_lo, strlen(bad_lo), &cfg, &line) == AUTHD_CFG_ERR_RANGE &&
+          authd_config_parse((const uint8_t *)ok_lo, strlen(ok_lo), &cfg, &line) == AUTHD_CFG_OK &&
+          cfg.recovery_fail_floor_ms == 50u &&
+          authd_config_parse((const uint8_t *)ok_hi, strlen(ok_hi), &cfg, &line) == AUTHD_CFG_OK &&
+          cfg.recovery_fail_floor_ms == 5000u &&
+          authd_config_parse((const uint8_t *)bad_hi, strlen(bad_hi), &cfg, &line) == AUTHD_CFG_ERR_RANGE,
+          "v400 cfg: recovery_fail_floor_ms validates 0 or 50..5000 (F156)");
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -3809,6 +3846,7 @@ int main(void)
     test_v397_paging_cli();
     test_v398_client_rewrap();
     test_v399_config();
+    test_v400_config();
 
     char cmd[512];
     (void)snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

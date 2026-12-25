@@ -174,6 +174,15 @@ typedef struct {
      * the way they lower the KDF, and one test sets the daemon's values. */
     uint32_t           recovery_use_per_sec;
     uint32_t           recovery_use_burst;
+    /* F156: non-blocking reply floor after RECOVERY-USE runs KDF work
+     * (0 disables; authd_main.c sets cfg.recovery_fail_floor_ms). */
+    uint32_t           recovery_fail_floor_ms;
+    /* F549: incremental SQLite online backup state. Zero in unit tests so
+     * h_backup keeps its synchronous VACUUM INTO fallback (v179:BC1/BC2). */
+    int                 backup_incremental;
+    store_backup_job_t *backup_job;
+    authd_slot_t       *backup_slot;
+    uint64_t            backup_slot_gen;
     uint64_t started_ms;      /* for PING's uptime */
     uint64_t next_sweep_ms;
 

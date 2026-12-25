@@ -466,34 +466,14 @@ file there yourself. For a second backup on the same day (before an
 upgrade, say) give it another name, such as `$(date +%F-%H%M).sqlite3`.
 
 The tool waits up to ten minutes for a backup (since V4-311; every other
-command, ten seconds): the daemon copies the whole store before it answers.
-If it still says `timeout`, the daemon may be finishing the file: look at the
-destination before you retry, and check what is there with `audit-verify`.
-While a long backup runs, other `authd_admin` commands wait too, and what
-they say depends on how many have been run since it began. About the first
-seventeen connect, send their request and print `timeout` after ten seconds:
-**those requests were sent**, and the daemon carries each out when the
-backup ends, with nobody left to read the answer. Check the result
-(`list-users`, `list-devices`, `audit-tail`) before you run the command
-again. A command that has timed out keeps its place in the daemon's queue
-until the backup ends, so the seventeen are counted over the whole backup,
-not at one moment: a script that asks every ten seconds uses them up in
-three minutes. After that, on Linux, the queue is full and the command
-prints `daemon-busy` (since V4-320): that one was not sent, and can simply
-be run again later.
-The copy is one piece of work for the daemon: nothing else is served until
-it ends, so take a large store's backup at a quiet hour. A `systemctl stop`
-is not acted on until it ends either: if the copy outlasts systemd's stop
-timeout (ninety seconds unless you have set another) the daemon is killed,
-and the half-written backup has to be removed before its name is used
-again. The reference site
-gives up on a request after ten seconds and answers 503. A request it gave
-up on has still been sent: when the copy ends the daemon carries it out, with
-nobody left to read the answer. A recovery code typed during a long backup
-can be spent that way, and the visitor's retry is then refused (F549). The
-daemon keeps telling systemd it is alive throughout (since V4-315; before
-it, a copy longer than the unit's `WatchdogSec=30s` had the daemon killed
-and restarted).
+command, ten seconds). Since V4-400 (F549), the daemon copies the store
+incrementally across event-loop turns using SQLite's online backup API (64
+pages per turn), resetting the finished file from `WAL` to `DELETE` mode and
+fsyncing both the file and its parent directory before answering `OK`. Other
+site and `authd_admin` requests keep being served while the backup advances;
+a second concurrent `BACKUP` is refused with `ERR code=busy`, and a client
+disconnect or `systemctl stop` aborts the in-flight job and removes the
+partial file. The daemon continues to send `WATCHDOG=1` between turns.
 
 `admin.sock` answers root only (`admin_uids = 0`, spec §16), so these are
 plain `sudo`. As any other user the socket's own permissions stop the
