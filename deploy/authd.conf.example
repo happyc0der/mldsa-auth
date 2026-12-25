@@ -138,3 +138,13 @@ pad_bucket = 256
 # How old a device key may get before LOGIN_CODE hints that it should rotate.
 # 0 disables the hint. The spec defines no cadence; this is operator policy.
 rotation_due_age_s = 15552000
+
+# Pin-lookup time floor in microseconds (default 10, range 10..1000; F288).
+# Never lower than spec §7.3's 10 us floor. Measure with `bench_decoy` on the
+# target host before raising it on shared server hardware.
+pin_floor_us = 10
+
+# Maximum plain rotations per handle in a rolling 24 h window (default 16,
+# range 0..1000; 0 disables; F644). Emergency --key-leaked rotations carry
+# bounded +4 headroom.
+max_rotations_per_day = 16

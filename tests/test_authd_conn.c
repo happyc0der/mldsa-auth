@@ -687,6 +687,18 @@ static void test_pin_floor(void)
         CHECK(g_pins.calls == 1 && g_pins.last_before_ns == 1000u && g_pins.last_after_ns == SPEC_PIN_FLOOR_NS,
               stepped[k].what);
     }
+    /* (3b) V4-396 (F288): extended pin_floor_ns (> 10 us) waits to that value. */
+    d.app.pin_floor_ns = 50000u;
+    for (size_t k = 0; k < sizeof stepped / sizeof stepped[0]; k++) {
+        uint8_t pk[STORE_PK_BYTES], uid[STORE_ID_MAX];
+        size_t uid_len = 0;
+        memset(&g_pins, 0, sizeof g_pins);
+        g_step_ns = 0;
+        (void)authd_conn_resolve_pin(&d.app, stepped[k].h, stepped[k].hl, pk, uid, sizeof uid, &uid_len);
+        CHECK(g_pins.calls == 1 && g_pins.last_before_ns == 1000u && g_pins.last_after_ns == 50000u,
+              "floor: extended pin_floor_ns waits to 50 us on injected clock (F288)");
+    }
+    d.app.pin_floor_ns = 0u;
     authd_conn_arm_pin_observer(NULL);
     authd_conn_arm_pin_clock(NULL);
 
@@ -1623,6 +1635,113 @@ static void test_rotate_late(void)
     daemon_stop(&d);
 }
 
+/* V4-396 (F644): per-handle daily rotation cap and bounded drop_tokens headroom. */
+static void test_v396_rotate_cap(void)
+{
+    daemon_t d; client_t c;
+    mldsa_keypair_t kp[8];
+    CHECK(daemon_start(&d, 8, "rotcap.sqlite3") == 0, "rotcap: daemon starts");
+    for (size_t i = 0; i < 8; i++) {
+        CHECK(mldsa_keypair_generate(&kp[i]) == 0, "rotcap: key generated");
+    }
+    enroll(&d, HANDLE1, sizeof HANDLE1, &kp[0]);
+    d.app.max_rotations_per_day = 2u;
+    d.app.now_unix = 1700000000;
+
+    uint8_t pt[AUTHD_MAX_RECORD];
+    uint8_t rot[AUTHMSG_ROTATE_MAX_CONTENT];
+    authmsg_rotate_ack_t ack;
+    size_t rl = 0, pl = 0;
+    size_t cur = 0;
+
+    char lpath[512];
+    snprintf(lpath, sizeof lpath, "%s/rotcap.log", g_dir);
+    FILE *lf = fopen(lpath, "w+");
+    if (lf != NULL) { authd_log_init(lf, AUTHD_LOG_INFO); }
+
+    /* First 2 plain rotations succeed. */
+    for (size_t i = 0; i < 2; i++) {
+        CHECK(rotate_session(&d, &c, &kp[cur]) == 0, "rotcap: session (plain ok)");
+        rl = build_rotate(rot, sizeof rot, c.hsid, 0u, 0u, HANDLE1, sizeof HANDLE1,
+                          &kp[cur], &kp[cur + 1], &kp[cur + 1],
+                          AUTHMSG_LABEL_ROTATE_OLD, AUTHMSG_LABEL_ROTATE_NEW);
+        pl = exchange_record(&d, &c, rot, rl, pt, sizeof pt);
+        CHECK(rl > 0 && pl > 0 && authmsg_decode_rotate_ack(pt, pl, &ack) == AUTHMSG_OK,
+              "rotcap: rotation within daily cap succeeds (F644)");
+        client_close(&c);
+        cur++;
+    }
+
+    /* 3rd plain rotation is blocked with REJECTED and logged as rotate-limit. */
+    const uint64_t rot_at_cap = d.app.rotations;
+    CHECK(rotate_session(&d, &c, &kp[cur]) == 0, "rotcap: session (plain blocked)");
+    rl = build_rotate(rot, sizeof rot, c.hsid, 0u, 0u, HANDLE1, sizeof HANDLE1,
+                      &kp[cur], &kp[cur + 1], &kp[cur + 1],
+                      AUTHMSG_LABEL_ROTATE_OLD, AUTHMSG_LABEL_ROTATE_NEW);
+    pl = exchange_record(&d, &c, rot, rl, pt, sizeof pt);
+    CHECK(rl > 0 && pl > 0 && reply_error_code(pt, pl) == AUTHMSG_ERR_REJECTED &&
+          d.app.rotations == rot_at_cap,
+          "rotcap: plain rotation at cap is refused AUTHMSG_ERR_REJECTED (F644)");
+    client_close(&c);
+
+    /* drop_tokens (--key-leaked) allows bounded +4 headroom (up to 6 total). */
+    for (size_t i = 0; i < 4; i++) {
+        CHECK(rotate_session(&d, &c, &kp[cur]) == 0, "rotcap: session (drop_tokens headroom)");
+        rl = build_rotate(rot, sizeof rot, c.hsid,
+                          AUTHMSG_FLAG_ROTATE_DROP_TOKENS, AUTHMSG_FLAG_ROTATE_DROP_TOKENS,
+                          HANDLE1, sizeof HANDLE1, &kp[cur], &kp[cur + 1], &kp[cur + 1],
+                          AUTHMSG_LABEL_ROTATE_OLD, AUTHMSG_LABEL_ROTATE_NEW);
+        pl = exchange_record(&d, &c, rot, rl, pt, sizeof pt);
+        CHECK(rl > 0 && pl > 0 && authmsg_decode_rotate_ack(pt, pl, &ack) == AUTHMSG_OK,
+              "rotcap: drop_tokens rotation succeeds within bounded +4 headroom (F644)");
+        client_close(&c);
+        cur++;
+    }
+
+    /* At cap + 4 (= 6), even drop_tokens is refused. */
+    const uint64_t rot_at_max = d.app.rotations;
+    CHECK(rotate_session(&d, &c, &kp[cur]) == 0, "rotcap: session (drop_tokens blocked)");
+    rl = build_rotate(rot, sizeof rot, c.hsid,
+                      AUTHMSG_FLAG_ROTATE_DROP_TOKENS, AUTHMSG_FLAG_ROTATE_DROP_TOKENS,
+                      HANDLE1, sizeof HANDLE1, &kp[cur], &kp[cur + 1], &kp[cur + 1],
+                      AUTHMSG_LABEL_ROTATE_OLD, AUTHMSG_LABEL_ROTATE_NEW);
+    pl = exchange_record(&d, &c, rot, rl, pt, sizeof pt);
+    CHECK(rl > 0 && pl > 0 && reply_error_code(pt, pl) == AUTHMSG_ERR_REJECTED &&
+          d.app.rotations == rot_at_max,
+          "rotcap: drop_tokens rotation is blocked at cap + 4 (F644)");
+    client_close(&c);
+
+    /* After 24 h + 1 s, plain rotation is allowed again. */
+    d.app.now_unix += 86401;
+    d.app.now_ms += 86401000u;
+    CHECK(rotate_session(&d, &c, &kp[cur]) == 0, "rotcap: session (after 24h)");
+    rl = build_rotate(rot, sizeof rot, c.hsid, 0u, 0u, HANDLE1, sizeof HANDLE1,
+                      &kp[cur], &kp[cur + 1], &kp[cur + 1],
+                      AUTHMSG_LABEL_ROTATE_OLD, AUTHMSG_LABEL_ROTATE_NEW);
+    pl = exchange_record(&d, &c, rot, rl, pt, sizeof pt);
+    CHECK(rl > 0 && pl > 0 && authmsg_decode_rotate_ack(pt, pl, &ack) == AUTHMSG_OK &&
+          d.app.rotations == rot_at_max + 1u,
+          "rotcap: rotation succeeds again after 24 h window expires (F644)");
+    client_close(&c);
+
+    authd_log_init(stderr, AUTHD_LOG_ERROR);
+    char *buf = NULL;
+    long sz = 0;
+    if (lf != NULL && fflush(lf) == 0 && fseek(lf, 0, SEEK_END) == 0 && (sz = ftell(lf)) > 0 &&
+        fseek(lf, 0, SEEK_SET) == 0) {
+        buf = (char *)calloc((size_t)sz + 1u, 1u);
+        if (buf != NULL && fread(buf, 1u, (size_t)sz, lf) != (size_t)sz) { buf[0] = '\0'; }
+    }
+    int nlim = 0;
+    for (const char *q = buf; q != NULL && (q = strstr(q, "detail=rotate-limit")) != NULL; q++) { nlim++; }
+    CHECK(nlim == 2, "rotcap: journal logged detail=rotate-limit for both refused rotations (F644)");
+    free(buf);
+    if (lf != NULL) { (void)fclose(lf); }
+
+    for (size_t i = 0; i < 8; i++) { mldsa_keypair_free(&kp[i]); }
+    daemon_stop(&d);
+}
+
 /* A BYE is exactly one byte of content (its opcode). One with a byte after it
  * is refused as MALFORMED, not taken as a goodbye; V4-40's coverage run found
  * that refusal had never run. The well-formed BYE is test_login's. */
@@ -1916,6 +2035,7 @@ int main(void)
     test_rotate();
     test_rotate_drop_tokens();
     test_rotate_late();
+    test_v396_rotate_cap();
     test_bye_length();
     test_journal_holds_no_key_material();
     test_log_has_no_code();

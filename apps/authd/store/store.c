@@ -3510,6 +3510,32 @@ store_status_t store_active_key_age(const store_t *s, const uint8_t *handle, siz
     return r;
 }
 
+store_status_t store_count_recent_rotations(const store_t *s,
+                                            const uint8_t *handle, size_t handle_len,
+                                            int64_t since_unix, size_t *count_out)
+{
+    if (count_out != NULL) { *count_out = 0u; }
+    if (s == NULL || !id_ok(handle, handle_len) || count_out == NULL) {
+        return STORE_ERR_ARG;
+    }
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(s->db,
+            "SELECT COUNT(*) FROM device_keys WHERE handle=?1 AND status='superseded' AND valid_to > ?2;",
+            -1, &st, NULL) != SQLITE_OK) {
+        return STORE_ERR_DB;
+    }
+    store_status_t r = STORE_ERR_DB;
+    if (sqlite3_bind_blob(st, 1, handle, (int)handle_len, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_bind_int64(st, 2, since_unix) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        const int64_t c = sqlite3_column_int64(st, 0);
+        *count_out = (c > 0) ? (size_t)c : 0u;
+        r = STORE_OK;
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
 store_status_t store_handle_last_key(const store_t *s, const uint8_t *handle, size_t handle_len,
                                      uint8_t pk_out[STORE_PK_BYTES])
 {

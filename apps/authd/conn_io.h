@@ -122,6 +122,10 @@ void conn_io_set_mode(conn_io_t *c, conn_io_mode_t mode);
  * conn_io_set_mode(). */
 void conn_io_set_proxy(conn_io_t *c, int on);
 
+/* Records a listener-supplied peer address without enabling PROXY v2 parsing
+ * (used for loopback TCP connections, F309). */
+void conn_io_set_peer_addr(conn_io_t *c, const authd_addr_t *addr);
+
 /* 1 once the PROXY preamble has been fully consumed -- whether or not it
  * yielded an address. Always 0 on a connection that was never expecting one,
  * so a caller can use it as "the client address is now decided, ask me". */

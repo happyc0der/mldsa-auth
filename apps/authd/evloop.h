@@ -318,6 +318,9 @@ void evloop_stop(evloop_t *ev);
 int evloop_drained(const evloop_t *ev);
 
 size_t evloop_active(const evloop_t *ev);
+/* Number of active or draining slots across both pools with unsent bytes queued
+ * (logged on draining so shutdown tests can verify SIGTERM caught a reply). */
+size_t evloop_pending_replies(const evloop_t *ev);
 /* F746, F750: is this refusal of `uid` (UINT64_MAX: the kernel named none)
  * on listener `li` to be written? Records that it was, when it answers 1.
  * The loop's own; declared for the test, which cannot be eight users. */

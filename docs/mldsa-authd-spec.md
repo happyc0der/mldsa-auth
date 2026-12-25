@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.138, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394)
+# mldsa-authd — deployment specification (v1.139, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -330,7 +330,8 @@ erratum 102):
 session confirmed → not already rotated on this session → strict decode →
 no more than `idle_timeout_ms` since this session's login code was issued
 (erratum 177) → handle equals the authenticated id → verify `sig_old` against the session's
-key → verify `sig_new` against `pk_new` → then, inside one transaction
+key → verify `sig_new` against `pk_new` → per-handle rolling 24 h rotation
+cap (`max_rotations_per_day`, erratum 206) → then, inside one transaction
 (§9.3): device and user still active, the device's active key still the one
 this session authenticated with, `pk_new` ≠ `pk_old`, `pk_new` unused by any
 device in any state.
@@ -519,7 +520,13 @@ a Debug build under AddressSanitizer (median 14–15 µs) and a host much slower
 than that machine overrun it, and it hides nothing for them (erratum 68: the
 owner's choice, after V4-67's 50 µs). The wait is busy, and the daemon-wide
 rate limit bounds what it costs: at the default 50 handshakes a second,
-0.05 % of a core.
+0.05 % of a core. Operators on shared server hardware where the lookup's 99th
+percentile exceeds 10 µs can raise it with `pin_floor_us` (10..1000 µs;
+erratum 205), sized using `bench_decoy`.
+
+Loopback TCP connections (`listen_port != 0`) are assigned the peer address
+`127.0.0.1` at accept and passed through the same rate limiter callback
+(`on_addr`, erratum 205).
 
 **An authenticated login is not a probe** (erratum 38). Every connection pays
 one token from its address's bucket at admission (§7.2), before any signature.
@@ -842,7 +849,10 @@ handle belongs to; any other user naming it, whatever its `via`, is refused as
 
 ### 10.2 Rotation
 
-Specified in §6.3. The client writes the sealed new key to `<handle>.ek.next`
+Specified in §6.3. A handle is limited to `max_rotations_per_day` plain
+rotations (default 16, range 0..1000; `0` disables) in the trailing 24 hours,
+with bounded `+4` headroom when `flags` bit 0 (`drop_tokens`) is set
+(erratum 206). The client writes the sealed new key to `<handle>.ek.next`
 **before** sending `ROTATE`, and renames it over the current file on
 `ROTATE_ACK`. It renames the file only while it still holds the bytes the
 client opened and sent the key of (erratum 180): if the file at
@@ -1614,7 +1624,7 @@ quantity.
 
 ```
 event slot cmd uid pid id idh fp src detail
-accepted closed codes count logins need port refused revoked superseded tickets
+accepted closed codes count logins need pending port refused revoked superseded tickets
 tokens
 ```
 
@@ -2079,15 +2089,16 @@ The binary is built Release with `-fPIE -pie -Wl,-z,relro -Wl,-z,now
 | Handshakes per address | `rate_per_min` 5, `rate_burst` 10; an authenticated login's token is refunded; the rate holds exactly at every value the configuration accepts, however often an address asks (erratum 109) | §7.2, §7.3 |
 | Handshakes daemon-wide | `rate_global_per_sec`, default 50 | §7.2 |
 | Addresses the limiter tracks | sized at start (errata 138, 143, 145): `max_slots` + the larger of 1.25 × H and H + `rate_global_per_sec`, where H is the sum, for k from 1 to `rate_burst`, of `rate_global_per_sec` × T / k, rounded up once (errata 148, 150: an address that spent k tokens is tracked k times as long) and T is the time one token takes to come back, in seconds (60 / `rate_per_min` when that divides the minute evenly, otherwise up to one refill step longer: erratum 147); at least 1024 and at most 16384; 2454 at the defaults; logged as `limiter-table count=` | §7.2 |
-| The pin's time floor | 10 µs from the start of the lookup, not configurable | §7.3 |
+| The pin's time floor | 10 µs from the start of the lookup by default (`pin_floor_us`, 10..1000 µs; erratum 205) | §7.3 |
+| Rotations per handle per 24 h | `max_rotations_per_day`, default 16 (range 0..1000; `0` disables; bounded +4 headroom for `drop_tokens`; erratum 206) | §6.3, §10.2 |
 
-`rotation_due_age_s`, `max_conns_per_addr`, `rate_per_min` and `rate_burst`,
-and `rate_global_per_sec` are **operator policy with a documented default**,
-not protocol constants: this document fixes no rate limit, and a deployment
-that wants different numbers sets them. The rest are normative, the pin's
-time floor and the token lifetimes among them, which no configuration key
-changes (erratum 134: this said "the last four", which since erratum 53
-included the floor and left out the rotation cadence).
+`rotation_due_age_s`, `max_rotations_per_day`, `pin_floor_us`,
+`max_conns_per_addr`, `rate_per_min` and `rate_burst`, and
+`rate_global_per_sec` are **operator policy with a documented default**, not
+protocol constants: this document fixes no rate limit, and a deployment that
+wants different numbers sets them (with `pin_floor_us` bounded below at the
+normative 10 µs floor). The rest are normative, the token lifetimes among them,
+which no configuration key changes.
 
 ## 18. Known limitations (document, do not silently fix)
 
@@ -3133,3 +3144,10 @@ From the defensive review of the reference site:
 |---|---|---|---|
 | 203 | 8, 10.3 | On `site.sock`, `REVOKE-TOKENS` and `LIST-DEVICES` refuse operator accounts (active or disabled) with `not-permitted` (unknown users still return `OK count=0`). `RECOVERY-ISSUE` on `admin.sock` clears `recovery_fail_count` and `recovery_locked_until` atomically in the same transaction (`store_recovery_replace_ex`); `site.sock` leaves lockout unchanged | Completes Req 11 operator isolation on `site.sock` (F419), gives operators a sanctioned recovery-lockout reset (F436), and settles F814 explicitly |
 | 204 | 13, 14 | `authd_client keygen` prints the key's 64-hex SHA-256 fingerprint (`fp=` and `--expect-fp`) on stderr while keeping stdout `<handle>\n`; `--state` is documented as operators and testing only; browser pages normalize new passphrases to Unicode NFC and retry raw bytes on `decryption-failed` before any frame is sent | Gives owners the key fingerprint at generation (F897), states the CLI pasted-code phishing boundary (F511), and avoids NFC/NFD unlock mismatches across browser input methods (F904) |
+
+### Revision v1.139 (V4-396)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 205 | 7.3, 17 | Loopback TCP connections (`listen_port != 0`) are assigned peer address `127.0.0.1` at accept and admitted/refused through `on_addr` (the limiter initializes when `proxy_protocol_v2` or `listen_port != 0`). `pin_floor_us` (default `10`, range `10..1000`) extends the pin-lookup time floor above spec §7.3's 10 µs minimum | Closes the loopback TCP rate-limit bypass (F309) and lets operators on shared server hardware raise the pin floor using `bench_decoy` without recompiling (F288) |
+| 206 | 6.3, 10.2, 15, 17 | `draining` logs `pending=` counting queued outbound replies across both pools (`evloop_pending_replies`). `on_rotate` enforces `max_rotations_per_day` (default `16`, range `0..1000`, `0` = unlimited) over trailing 24 h superseded keys (`store_count_recent_rotations`), with bounded `+4` headroom for `AUTHMSG_FLAG_ROTATE_DROP_TOKENS`, returning `ERROR(0x03)` (`detail=rotate-limit`) when capped and `ERROR(0x05)` (`AUTHMSG_ERR_INTERNAL`, `detail=rotate-store-error`) on DB failure | Makes `v101 DR3`'s drain verification deterministic (F609) and bounds per-handle rotation store growth without a schema migration (F644) |

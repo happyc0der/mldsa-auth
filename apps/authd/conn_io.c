@@ -36,6 +36,18 @@ void conn_io_set_proxy(conn_io_t *c, int on)
     }
 }
 
+void conn_io_set_peer_addr(conn_io_t *c, const authd_addr_t *addr)
+{
+    if (c == NULL) {
+        return;
+    }
+    if (addr == NULL) {
+        sodium_memzero(&c->proxy.addr, sizeof c->proxy.addr);
+        return;
+    }
+    c->proxy.addr = *addr;
+}
+
 int conn_io_proxy_settled(const conn_io_t *c)
 {
     return (c != NULL && c->proxy_on && c->proxy.done) ? 1 : 0;

@@ -41,6 +41,11 @@
 #define AUTHD_TIMEOUT_MS_MAX     600000u
 #define AUTHD_ROTATION_AGE_MAX   (10u * 365u * 24u * 3600u)   /* ten years */
 #define AUTHD_ROTATION_AGE_DEFAULT (180u * 24u * 3600u)       /* 180 days */
+#define AUTHD_PIN_FLOOR_US_MIN     10u
+#define AUTHD_PIN_FLOOR_US_MAX     1000u
+#define AUTHD_PIN_FLOOR_US_DEFAULT 10u
+#define AUTHD_MAX_ROTATIONS_DAY_MAX     1000u
+#define AUTHD_MAX_ROTATIONS_DAY_DEFAULT 16u
 
 typedef enum {
     AUTHD_CFG_OK = 0,
@@ -122,6 +127,13 @@ typedef struct {
      * defines a cadence, so this is an operator policy with a default rather
      * than an invented protocol constant. 0 disables the hint entirely. */
     uint32_t rotation_due_age_s;
+    /* Pin-lookup time floor in microseconds (F288, default 10, range 10..1000).
+     * Never lower than spec §7.3's 10 us floor. */
+    uint32_t pin_floor_us;
+    /* Maximum non-emergency rotations per handle in a rolling 24 h window
+     * (F644, default 16, range 0..1000; 0 = unlimited). Emergency
+     * --key-leaked rotations carry bounded +4 headroom. */
+    uint32_t max_rotations_per_day;
     /* V4-380, F899: whose file this was read from, and its mode, as
      * authd_config_load() found them on the descriptor it read. file_seen is
      * 0 for a configuration parsed from memory. The loader does not judge

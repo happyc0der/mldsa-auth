@@ -32,12 +32,14 @@
 #include <sodium.h>
 
 #include "authd_config.h"
+#include "authd_conn.h"
 #include "conn_io.h"
 #include "evloop.h"
 #include "listener.h"
 #include "authd_log.h"
 #include "memlock.h"
 #include "fdlimit.h"
+#include "ratelimit.h"
 #include "authd_clock.h"
 
 static int g_fail = 0;
@@ -235,6 +237,27 @@ static void test_config(void)
           "cfg: an empty key is refused");
 
     /* bounds, each at and just past the edge */
+    CHECK(parse_str(BASE, &cfg, &line) == AUTHD_CFG_OK && cfg.pin_floor_us == 10u,
+          "cfg: pin_floor_us defaults to 10 (F288)");
+    CHECK(parse_str(BASE "pin_floor_us = 10\n", &cfg, &line) == AUTHD_CFG_OK && cfg.pin_floor_us == 10u &&
+          parse_str(BASE "pin_floor_us = 1000\n", &cfg, &line) == AUTHD_CFG_OK && cfg.pin_floor_us == 1000u,
+          "cfg: pin_floor_us accepts 10 and 1000 (F288)");
+    CHECK(parse_str(BASE "pin_floor_us = 9\n", &cfg, &line) == AUTHD_CFG_ERR_RANGE,
+          "cfg: pin_floor_us 9 is out of range (F288)");
+    CHECK(parse_str(BASE "pin_floor_us = 1001\n", &cfg, &line) == AUTHD_CFG_ERR_RANGE,
+          "cfg: pin_floor_us 1001 is out of range (F288)");
+    CHECK(parse_str(BASE "pin_floor_us = -1\n", &cfg, &line) == AUTHD_CFG_ERR_VALUE,
+          "cfg: pin_floor_us negative is refused (F288)");
+    CHECK(parse_str(BASE, &cfg, &line) == AUTHD_CFG_OK && cfg.max_rotations_per_day == 16u,
+          "cfg: max_rotations_per_day defaults to 16 (F644)");
+    CHECK(parse_str(BASE "max_rotations_per_day = 0\n", &cfg, &line) == AUTHD_CFG_OK && cfg.max_rotations_per_day == 0u &&
+          parse_str(BASE "max_rotations_per_day = 16\n", &cfg, &line) == AUTHD_CFG_OK && cfg.max_rotations_per_day == 16u &&
+          parse_str(BASE "max_rotations_per_day = 1000\n", &cfg, &line) == AUTHD_CFG_OK && cfg.max_rotations_per_day == 1000u,
+          "cfg: max_rotations_per_day accepts 0, 16 and 1000 (F644)");
+    CHECK(parse_str(BASE "max_rotations_per_day = 1001\n", &cfg, &line) == AUTHD_CFG_ERR_RANGE,
+          "cfg: max_rotations_per_day 1001 is out of range (F644)");
+    CHECK(parse_str(BASE "max_rotations_per_day = -1\n", &cfg, &line) == AUTHD_CFG_ERR_VALUE,
+          "cfg: max_rotations_per_day negative is refused (F644)");
     CHECK(parse_str(BASE "max_slots = 0\n", &cfg, &line) == AUTHD_CFG_ERR_RANGE,
           "cfg: max_slots 0 is out of range");
     CHECK(parse_str(BASE "max_slots = 4097\n", &cfg, &line) == AUTHD_CFG_ERR_RANGE,
@@ -2571,6 +2594,120 @@ static void test_v385_tcp_cap_and_refuse_throttle(void)
     (void)close(t2);
 }
 
+/* V4-396 (F309, F609): loopback TCP listener passes 127.0.0.1 through on_addr
+ * (admitted, refunded/released cleanly, and refused when exhausted without
+ * leaking slots or tcp_in_use), and evloop_pending_replies() counts queued
+ * outbound replies across both pools. */
+static void test_v396_loopback_ratelimit(void)
+{
+    enum { NSLOTS = 4, NLOCAL = 2 };
+    authd_slot_t slots[NSLOTS], local_slots[NLOCAL];
+    authd_conn_t conns[NSLOTS];
+    memset(conns, 0, sizeof conns);
+    ratelimit_t rl;
+    static ratelimit_entry_t rl_entries[RATELIMIT_ENTRIES];
+    ratelimit_init(&rl, rl_entries, RATELIMIT_ENTRIES, 60u, 2u, 100u, 2u, 1000u);
+
+    authd_app_t app;
+    memset(&app, 0, sizeof app);
+    app.conns = conns;
+    app.n_conns = NSLOTS;
+    app.rl = &rl;
+    app.now_ms = 1000u;
+
+    evloop_t ev;
+    int tfd = -1;
+    uint16_t tport = 0;
+    CHECK(listener_open_loopback(0, 16, &tfd, &tport) == LISTENER_OK &&
+          evloop_init(&ev, slots, NSLOTS, 10000u, 10000u, on_frame, authd_conn_on_close, &app) == 0 &&
+          evloop_set_on_addr(&ev, authd_conn_on_addr) == 0 &&
+          evloop_set_local(&ev, local_slots, NLOCAL, f308_on_line) == 0 &&
+          evloop_add_listener(&ev, tfd, (uid_t)-1) == 0,
+          "v396-tcp: loop with authd_conn_on_addr and loopback limiter init");
+    app.ev = &ev;
+
+    /* Unit check for conn_io_set_peer_addr: sets addr without proxy_on. */
+    {
+        conn_io_t io;
+        conn_io_reset(&io);
+        conn_io_set_mode(&io, CONN_IO_MODE_FRAME);
+        static const authd_addr_t lo = { 4u, { 127u, 0u, 0u, 1u } };
+        conn_io_set_peer_addr(&io, &lo);
+        const authd_addr_t *got = conn_io_client_addr(&io);
+        CHECK(io.proxy_on == 0 && got->family == 4u &&
+              got->addr[0] == 127u && got->addr[1] == 0u && got->addr[2] == 0u && got->addr[3] == 1u,
+              "v396-tcp: conn_io_set_peer_addr populates addr without setting proxy_on (F309)");
+    }
+
+    /* Burst of 2 admitted through on_addr with 127.0.0.1 and addr_settled == 1. */
+    int c1 = dial(tport);
+    (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == 1u);
+    int c2 = dial(tport);
+    (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == 2u);
+    int seen_lo = 0;
+    size_t admitted = 0u;
+    for (size_t i = 0; i < NSLOTS; i++) {
+        if (slots[i].state != SLOT_FREE) {
+            const authd_addr_t *a = conn_io_client_addr(&slots[i].io);
+            if (slots[i].addr_settled && slots[i].addr_admitted && a->family == 4u &&
+                a->addr[0] == 127u && a->addr[1] == 0u && a->addr[2] == 0u && a->addr[3] == 1u) {
+                seen_lo++;
+            }
+            if (slots[i].addr_admitted) { admitted++; }
+        }
+    }
+    CHECK(ev.in_use == 2u && ev.tcp_in_use == 2u && seen_lo == 2 && admitted == 2u &&
+          ev.closed_refused_addr == 0u,
+          "v396-tcp: loopback TCP burst admitted through on_addr as 127.0.0.1 (F309)");
+
+    /* 3rd connection exhausted (burst=2, max_conns=2): refused without leaking slots. */
+    int c3 = dial(tport);
+    (void)PUMP_UNTIL(&ev, 1000u, ev.closed_refused_addr == 1u);
+    CHECK(ev.closed_refused_addr == 1u && ev.in_use == 2u && ev.tcp_in_use == 2u &&
+          app.refused_rate == 1u,
+          "v396-tcp: 3rd loopback TCP connection refused by on_addr with no slot leak (F309)");
+    if (c3 >= 0) { (void)close(c3); }
+
+    /* Refund one token and close both: connections release and refill lets next connect. */
+    static const authd_addr_t lo = { 4u, { 127u, 0u, 0u, 1u } };
+    static const uint8_t h1[] = { 'd', '1' };
+    ratelimit_refund_for(&rl, &lo, h1, sizeof h1, 1000u);
+    if (c1 >= 0) { (void)close(c1); }
+    if (c2 >= 0) { (void)close(c2); }
+    (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == 0u);
+    CHECK(ev.in_use == 0u && ev.tcp_in_use == 0u,
+          "v396-tcp: closed loopback slots decrement in_use and tcp_in_use cleanly (F309)");
+
+    int c4 = dial(tport);
+    (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == 1u);
+    CHECK(ev.in_use == 1u && ev.tcp_in_use == 1u && ev.closed_refused_addr == 1u,
+          "v396-tcp: refunded loopback token admits a fresh TCP connection (F309)");
+
+    /* evloop_pending_replies() counts queued replies across both pools (F609). */
+    CHECK(evloop_pending_replies(&ev) == 0u,
+          "v396-drain: evloop_pending_replies is 0 when nothing is queued (F609)");
+    static const uint8_t msg[] = "ERR code=invalid\n";
+    authd_slot_t *ls = live_slot(slots, NSLOTS);
+    CHECK(ls != NULL && conn_io_queue(&ls->io, msg, sizeof msg - 1u) == CONN_IO_OK &&
+          evloop_pending_replies(&ev) == 1u,
+          "v396-drain: evloop_pending_replies counts queued proto reply (F609)");
+    local_slots[0].state = SLOT_DRAINING;
+    conn_io_reset(&local_slots[0].io);
+    conn_io_set_mode(&local_slots[0].io, CONN_IO_MODE_LINE);
+    CHECK(conn_io_queue(&local_slots[0].io, msg, sizeof msg - 1u) == CONN_IO_OK &&
+          evloop_pending_replies(&ev) == 2u,
+          "v396-drain: evloop_pending_replies counts queued local and proto replies (F609)");
+    conn_io_reset(&local_slots[0].io);
+    local_slots[0].state = SLOT_FREE;
+    if (ls != NULL) { conn_io_reset(&ls->io); }
+    CHECK(evloop_pending_replies(&ev) == 0u,
+          "v396-drain: evloop_pending_replies returns to 0 once cleared (F609)");
+
+    if (c4 >= 0) { (void)close(c4); }
+    evloop_close_all(&ev);
+    (void)close(tfd);
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -2624,6 +2761,7 @@ int main(void)
 
     test_wall_clock();
     test_v385_tcp_cap_and_refuse_throttle();
+    test_v396_loopback_ratelimit();
     printf("%s: test_authd_evloop (%d checks)\n", g_fail ? "FAIL" : "PASS", g_checks);
     return g_fail ? 1 : 0;
 }

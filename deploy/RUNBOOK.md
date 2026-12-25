@@ -260,6 +260,12 @@ and a `SIGHUP` sent by hand is logged as `warn event=sighup-ignored` and
 changes nothing. `sudo systemctl restart mldsa-authd` applies a change
 (step 22 does one).
 
+On shared server hardware where the store lookup's 99th percentile exceeds the
+default 10 µs pin-lookup floor, run `bench_decoy` on the target host and raise
+`pin_floor_us` (10..1000 µs) to cover it (F288). `max_rotations_per_day`
+(default 16, range 0..1000; `0` disables) bounds per-handle rotation store
+growth (F644).
+
 ## 8. Install the unit
 
 ```bash

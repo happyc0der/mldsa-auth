@@ -14,7 +14,7 @@ as carefully as the first: it is where this map is most useful to a reviewer.
 | Kind | Meaning |
 |---|---|
 | `check T "…"` | a named assertion in CTest `T`; the quoted text is what it prints |
-| `mutation vNN ID` | a committed mutation (`tools/mutations/`) that this evidence kills; the nightly runs all 1033 |
+| `mutation vNN ID` | a committed mutation (`tools/mutations/`) that this evidence kills; the nightly runs all 1039 |
 | `proverif "…"` | a query `formal/run.sh` requires ProVerif to prove; since V4-204 every query has a control that must make it fail, and the run must exhibit a login reaching the site |
 | `fuzz name` | a libFuzzer target whose oracle asserts the property |
 | `tool path` | a gate script |
@@ -510,7 +510,7 @@ the most important thing on this page.
 - check `test_authd_evloop` "cfg: proxy_protocol = v2 without proxy_uids is refused (Req 11)"
 - mutation `v57 HC2` — `proxy_protocol = v2` without `proxy_uids` accepted again
 - ci `caddy proxy (Linux, Docker)` — a real login through Caddy over WebSocket with a PROXY v2 preamble, the client's address recorded, and refused once `proxy_protocol` is removed; the image and the Caddy tarball pinned by digest
-**Not established:** the preamble is only as trustworthy as the peer that wrote it (D11); `proxy_protocol = v2` now requires `proxy_uids` (audit F92, fixed in V4-14c), but nothing checks that the uid named IS the proxy's, and a uid listed in both `site_uids` and `proxy_uids` lets the site state any address: since V4-306 `--check-config` warns of it, naming the uid, and does not refuse it (F420), and the shipped example gives the proxy and the site a user each. Req 12 holds on the proxy-facing listener only: the operator's TCP loopback listener takes no preamble, so no address, no limiter and no fail-closed (F309, open Medium). `proxy_protocol` defaults to `none` (audit F63): no address and no limiter at all. Since V4-22b the real-Caddy leg (`tests/caddy_proxy.sh`) runs in CI as a job of its own, on amd64 only, with the container image and the Caddy tarball pinned by digest; the packages it installs into that image are not pinned, and it is still not a CTest.
+**Not established:** the preamble is only as trustworthy as the peer that wrote it (D11); `proxy_protocol = v2` now requires `proxy_uids` (audit F92, fixed in V4-14c), but nothing checks that the uid named IS the proxy's, and a uid listed in both `site_uids` and `proxy_uids` lets the site state any address: since V4-306 `--check-config` warns of it, naming the uid, and does not refuse it (F420), and the shipped example gives the proxy and the site a user each. Since V4-396 (F309 closed), the operator's loopback TCP listener assigns the local loopback address `127.0.0.1` at accept and enforces rate limiting through `on_addr` (using the local loopback address rather than a PROXY v2 preamble). `proxy_protocol` defaults to `none` (audit F63): no address and no limiter at all. Since V4-22b the real-Caddy leg (`tests/caddy_proxy.sh`) runs in CI as a job of its own, on amd64 only, with the container image and the Caddy tarball pinned by digest; the packages it installs into that image are not pinned, and it is still not a CTest.
 
 ### D13 — Logging never contains
 - check `test_authd_conn` "logscan: the login code never appears in the daemon's log"

@@ -310,6 +310,11 @@ int authd_conn_resolve_pin(authd_app_t *app, const uint8_t *handle, size_t handl
         while (t - t0 < AUTHD_PIN_FLOOR_NS && now(&t) == 0) {
             /* wait */
         }
+        if (app->pin_floor_ns > (uint64_t)AUTHD_PIN_FLOOR_NS) {
+            while (t - t0 < app->pin_floor_ns && now(&t) == 0) {
+                /* wait */
+            }
+        }
         if (g_pin_observer != NULL) {
             g_pin_observer(before, t - t0, pin);
         }
@@ -719,6 +724,31 @@ static ev_action_t on_rotate(authd_app_t *app, authd_slot_t *slot, authd_conn_t 
     if (mldsa_verify(digest, sizeof digest, m.sig_new, m.sig_new_len, m.pk_new) != 0) {
         why = "rotate-sig-new";
         goto reject;
+    }
+
+    /* F644: bound per-handle rotation store growth over the trailing 24 h.
+     * Emergency drop-tokens (--key-leaked) rotations get bounded +4 headroom,
+     * never an unbounded bypass. */
+    if (app->max_rotations_per_day > 0u) {
+        const int drop_tokens = (m.flags & AUTHMSG_FLAG_ROTATE_DROP_TOKENS) != 0;
+        uint64_t cap = (uint64_t)app->max_rotations_per_day;
+        if (drop_tokens) {
+            cap += 4u;
+        }
+        const int64_t since = (app->now_unix > 86400) ? (app->now_unix - 86400) : 0;
+        size_t recent = 0u;
+        const store_status_t cr = store_count_recent_rotations(app->store, c->handle, c->handle_len,
+                                                               since, &recent);
+        if (cr != STORE_OK) {
+            code = AUTHMSG_ERR_INTERNAL;
+            why = "rotate-store-error";
+            authd_log_slot_detail(AUTHD_LOG_ERROR, "rotate-store-failed", slot->index, store_status_name(cr));
+            goto reject;
+        }
+        if ((uint64_t)recent >= cap) {
+            why = "rotate-limit";
+            goto reject;
+        }
     }
 
     /* store_rotate_key re-reads device and user status INSIDE its transaction

@@ -36,12 +36,14 @@
 #define K_MAX_CONNS  "max_conns_per_addr"
 #define K_LOG_IDS    "log_identities"
 #define K_LOG_IP     "log_client_ip"
+#define K_PIN_FLOOR_US "pin_floor_us"
+#define K_MAX_ROT_DAY  "max_rotations_per_day"
 
 /* bit index per key, for duplicate and missing detection */
 enum { B_STORE, B_KEY, B_PASS, B_SERVER_ID, B_UNIX, B_PORT, B_SLOTS, B_HS_MS, B_IDLE_MS, B_BUCKET,
        B_SITE_SOCK, B_ADMIN_SOCK, B_SITE_UIDS, B_ADMIN_UIDS, B_LOCAL_SLOTS, B_ROT_AGE,
        B_PROXY_UIDS, B_PROXY_PROTO, B_RATE_MIN, B_RATE_BURST, B_RATE_GLOBAL, B_MAX_CONNS,
-       B_LOG_IDS, B_LOG_IP, B_COUNT };
+       B_LOG_IDS, B_LOG_IP, B_PIN_FLOOR_US, B_MAX_ROT_DAY, B_COUNT };
 
 /* `seen` is a uint32_t, so the key count is a compile-time invariant rather
  * than something a future key silently overflows. */
@@ -76,6 +78,8 @@ void authd_config_defaults(authd_config_t *out)
     out->idle_timeout_ms = 60000u;
     out->pad_bucket = SESSION_PAD_BUCKET_DEFAULT;
     out->rotation_due_age_s = AUTHD_ROTATION_AGE_DEFAULT;
+    out->pin_floor_us = AUTHD_PIN_FLOOR_US_DEFAULT;
+    out->max_rotations_per_day = AUTHD_MAX_ROTATIONS_DAY_DEFAULT;
     out->max_local_slots = 8u;
     out->proxy_protocol_v2 = 0;
     out->n_proxy_uids = 0u;
@@ -311,6 +315,8 @@ authd_config_status_t authd_config_parse(const uint8_t *buf, size_t len,
         else if (key_is(k, kn, K_MAX_CONNS)) { bit = B_MAX_CONNS; }
         else if (key_is(k, kn, K_LOG_IDS))   { bit = B_LOG_IDS; }
         else if (key_is(k, kn, K_LOG_IP))    { bit = B_LOG_IP; }
+        else if (key_is(k, kn, K_PIN_FLOOR_US)) { bit = B_PIN_FLOOR_US; }
+        else if (key_is(k, kn, K_MAX_ROT_DAY))  { bit = B_MAX_ROT_DAY; }
         else {
             if (err_line != NULL) { *err_line = line_no; }
             return AUTHD_CFG_ERR_UNKNOWN_KEY;
@@ -395,6 +401,10 @@ authd_config_status_t authd_config_parse(const uint8_t *buf, size_t len,
         } else if (bit == B_ROT_AGE) {
             /* 0 is legal and means "never hint", so the minimum is 0, not 1. */
             r = parse_u32(v, vn, 0u, AUTHD_ROTATION_AGE_MAX, &cfg.rotation_due_age_s);
+        } else if (bit == B_PIN_FLOOR_US) {
+            r = parse_u32(v, vn, AUTHD_PIN_FLOOR_US_MIN, AUTHD_PIN_FLOOR_US_MAX, &cfg.pin_floor_us);
+        } else if (bit == B_MAX_ROT_DAY) {
+            r = parse_u32(v, vn, 0u, AUTHD_MAX_ROTATIONS_DAY_MAX, &cfg.max_rotations_per_day);
         } else {
             r = parse_u32(v, vn, 1u, SESSION_PAD_BUCKET_MAX, &u);
             if (r == AUTHD_CFG_OK) {

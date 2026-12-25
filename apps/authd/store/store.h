@@ -158,6 +158,12 @@ store_status_t store_rotate_key(store_t *s,
 store_status_t store_active_key_age(const store_t *s, const uint8_t *handle, size_t handle_len,
                                     int64_t *valid_from_out);
 
+/* Count how many of `handle`'s keys were superseded strictly after `since_unix`
+ * (read-only; used to enforce the per-handle daily rotation cap, F644). */
+store_status_t store_count_recent_rotations(const store_t *s,
+                                            const uint8_t *handle, size_t handle_len,
+                                            int64_t since_unix, size_t *count_out);
+
 /* The key a handle holds or last held, whatever its status or its device's
  * and user's. Handles are never reused, so this is the key any re-enrollment
  * of the handle is measured against: the daemon uses it to say WHY the store

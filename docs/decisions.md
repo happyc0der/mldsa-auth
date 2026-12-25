@@ -25466,3 +25466,40 @@ runs 16 sequential alloc/free pairs (32 total allocations). Verified with
 `gcc-16 -O0/-O2`, macOS `build-p` and `build-asan-p`, targeted macOS `LC11`
 (`KILLED(8 named)`, `residue: none`), and offline Linux Docker `mldsa-linux`
 stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
+
+## V4-396 (2026-12-25): Close `F309`, `F288`, `F609`, `F644` (Batch 1)
+
+1. **`F309` (`apps/authd/conn_io.{h,c}`, `evloop.c`, `authd_main.c`):** added
+   `conn_io_set_peer_addr()` to store a listener-supplied address without
+   setting `proxy_on`. `authd_main.c` initializes the rate limiter when
+   `proxy_protocol_v2 || listen_port != 0u` (sizing with
+   `ratelimit_entries_for()` for PROXY v2 or `RATELIMIT_ENTRIES` for TCP-only).
+   `evloop.c` `accept_ready()` assigns IPv4 `127.0.0.1` to `s->from_tcp`, sets
+   `addr_settled = 1`, and refuses via `on_addr` + `evloop_close_slot()`
+   without leaking slots. `authd_cli_config_warnings` stays gated on
+   `proxy_protocol_v2`. `tests/authd_e2e.sh` raises `rt.conf` and `sw.conf` to
+   `rate_per_min = 60` / `rate_burst = 60`.
+2. **`F288` (`apps/authd/authd_config.{h,c}`, `authd_conn.{h,c}`, `authd_main.c`):**
+   added optional `pin_floor_us` (default `10`, range `10..1000`) wired to
+   `app.pin_floor_ns`. `AUTHD_PIN_FLOOR_NS = 10000u` and the existing 3-line
+   floor loop remain verbatim (`mutate_v87.py FL1/FL2`,
+   `check_spec_constants.sh`); the extended wait runs immediately after when
+   `app->pin_floor_ns > AUTHD_PIN_FLOOR_NS`. Documented in
+   `deploy/authd.conf.example` and `deploy/RUNBOOK.md` (`bench_decoy`).
+3. **`F609` (`apps/authd/evloop.{h,c}`, `authd_main.c`, `tests/authd_e2e.sh`, spec §15):**
+   added `evloop_pending_replies()` counting active/draining slots with queued
+   outbound bytes across both pools; `draining` now logs `pending=N`.
+   The F219 drain leg waits for `event=local-request cmd=RECOVERY-USE ` before
+   sending `SIGTERM` and requires `pending=[1-9]` before accepting
+   `reply`, keeping `spec_v101.txt DR3`'s failure string intact.
+4. **`F644` (`apps/authd/store/store.{h,c}`, `authd_config.{h,c}`, `authd_conn.{h,c}`, `authd_main.c`):**
+   without touching `schema.sql.h`, added read-only
+   `store_count_recent_rotations()` and `max_rotations_per_day` (default `16`,
+   range `0..1000`, `0` = unlimited). `on_rotate()` rejects with
+   `AUTHMSG_ERR_REJECTED` (`0x03`, `record-refused detail=rotate-limit`) once
+   trailing 24 h superseded keys reach the cap, and fails closed with
+   `AUTHMSG_ERR_INTERNAL` (`0x05`, `rotate-store-error`) on DB failure, with
+   bounded `+4` headroom for `AUTHMSG_FLAG_ROTATE_DROP_TOKENS`.
+5. **Campaign `v217` (`LT1`, `PF1`, `PF2`, `PR1`, `RC1`, `RC2`):** added 6
+   must-kill mutations bringing the suite to 1,039 mutations across 187
+   campaigns (1,094 anchors), and updated spec v1.139 (errata 205–206).

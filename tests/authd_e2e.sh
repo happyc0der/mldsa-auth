@@ -837,7 +837,7 @@ for f219_gap in 0.020 0.010 0.005 0.002 0.001 0.0005 0.005 0.002 0.001 0.0005 0.
         [ "$i" -gt 400 ] && fail "the daemon for the drain leg never logged event=started: $(cat "$TMP/su-dr.log")"
         sleep 0.05
     done
-    python3 - "$TMP/su-a.sock" "$SUPID" "$f219_gap" > "$TMP/su-dr.txt" <<'PYEOF' || fail "the drain leg's client failed: $(cat "$TMP/su-dr.txt")"
+    python3 - "$TMP/su-a.sock" "$SUPID" "$f219_gap" "$TMP/su-dr.log" > "$TMP/su-dr.txt" <<'PYEOF' || fail "the drain leg's client failed: $(cat "$TMP/su-dr.txt")"
 import os, signal, socket, sys, time
 c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 c.connect(sys.argv[1])
@@ -850,6 +850,16 @@ while not buf.endswith(b"\n"):
         print("noping"); sys.exit(0)
     buf += d
 c.sendall(b"RECOVERY-USE user=6e6f626f6479 code=0000000000000000\n")
+# Wait until the daemon has logged local-request cmd=RECOVERY-USE (before Argon2id).
+log_path = sys.argv[4]
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    try:
+        if "event=local-request cmd=RECOVERY-USE " in open(log_path, "r", errors="replace").read():
+            break
+    except OSError:
+        pass
+    time.sleep(0.001)
 time.sleep(float(sys.argv[3]))
 c.setblocking(False)
 try:
@@ -882,7 +892,11 @@ PYEOF
     f219_got="$(cat "$TMP/su-dr.txt")"
     f219_seen="$f219_seen [$f219_got @$f219_gap]"
     case "$f219_got" in
-        reply) break ;;
+        reply)
+            if grep -qE '^info event=draining pending=[1-9]' "$TMP/su-dr.log"; then
+                break
+            fi
+            f219_got=void ;;
         void) ;;
         lost*)
             if grep -q '^info event=local-request cmd=RECOVERY-USE ' "$TMP/su-dr.log"; then
@@ -893,7 +907,7 @@ PYEOF
 done
 [ "$f219_got" = reply ] \
     || fail "a daemon stopped while it was answering the site never delivered the reply it had computed (F219); attempts:$f219_seen; the last daemon's log: $(cat "$TMP/su-dr.log")"
-grep -q '^info event=draining$' "$TMP/su-dr.log" && grep -q '^info event=stopped accepted=' "$TMP/su-dr.log" \
+grep -qE '^info event=draining pending=[1-9]' "$TMP/su-dr.log" && grep -q '^info event=stopped accepted=' "$TMP/su-dr.log" \
     || fail "the daemon of the drain leg did not log draining and stopped (F219): $(cat "$TMP/su-dr.log")"
 echo "PASS: E2E: a daemon sent SIGTERM while it is answering the site writes the reply before it stops (F219)"
 # (This leg stands AFTER the F219 leg, V4-202: both check a daemon's exit
@@ -3358,7 +3372,8 @@ with open(conf, "w") as f:
     f.write(f"store_path = {tmp}/rt/store.sqlite3\nkey_path = {tmp}/su/server.ek\n"
             f"key_passphrase_file = {tmp}/su/pass\nserver_id = authd\nlisten_port = {port}\n"
             f"site_socket = {tmp}/rt-s.sock\nadmin_socket = {tmp}/rt-a.sock\n"
-            f"site_uids = {os.getuid()}\nadmin_uids = {os.getuid()}\n")
+            f"site_uids = {os.getuid()}\nadmin_uids = {os.getuid()}\n"
+            f"rate_per_min = 60\nrate_burst = 60\n")
 dlog = open(tmp + "/rt.log", "w")
 dp = subprocess.Popen([daemon, "--config", conf], stdin=subprocess.DEVNULL, stdout=dlog, stderr=dlog)
 rc = 9
@@ -3960,7 +3975,8 @@ with open(conf, "w") as f:
     f.write(f"store_path = {tmp}/lk/store.sqlite3\nkey_path = {tmp}/su/server.ek\n"
             f"key_passphrase_file = {tmp}/su/pass\nserver_id = authd\nlisten_port = {port}\n"
             f"site_socket = {tmp}/lk-s.sock\nadmin_socket = {tmp}/lk-a.sock\n"
-            f"site_uids = {os.getuid()}\nadmin_uids = {os.getuid()}\n")
+            f"site_uids = {os.getuid()}\nadmin_uids = {os.getuid()}\n"
+            f"rate_per_min = 60\nrate_burst = 60\n")
 dlog = open(tmp + "/lk.log", "w")
 dp = subprocess.Popen([daemon, "--config", conf], stdin=subprocess.DEVNULL, stdout=dlog, stderr=dlog)
 rc = 9
@@ -4194,7 +4210,8 @@ with open(conf, "w") as f:
     f.write(f"store_path = {tmp}/sw/store.sqlite3\nkey_path = {tmp}/su/server.ek\n"
             f"key_passphrase_file = {tmp}/su/pass\nserver_id = authd\nlisten_port = {port}\n"
             f"site_socket = {tmp}/sw-s.sock\nadmin_socket = {tmp}/sw-a.sock\n"
-            f"site_uids = {os.getuid()}\nadmin_uids = {os.getuid()}\n")
+            f"site_uids = {os.getuid()}\nadmin_uids = {os.getuid()}\n"
+            f"rate_per_min = 60\nrate_burst = 60\nmax_rotations_per_day = 64\n")
 dlog = open(tmp + "/sw.log", "w")
 dp = subprocess.Popen([daemon, "--config", conf], stdin=subprocess.DEVNULL, stdout=dlog, stderr=dlog)
 rc = 9

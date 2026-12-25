@@ -177,6 +177,28 @@ size_t evloop_active(const evloop_t *ev)
     return (ev == NULL) ? 0u : ev->in_use;
 }
 
+size_t evloop_pending_replies(const evloop_t *ev)
+{
+    if (ev == NULL) {
+        return 0u;
+    }
+    size_t n = 0u;
+    for (int pool = 0; pool < 2; pool++) {
+        const authd_slot_t *arr = (pool == 0) ? ev->slots : ev->local_slots;
+        const size_t cap = (pool == 0) ? ev->n_slots : ev->n_local_slots;
+        if (arr == NULL) {
+            continue;
+        }
+        for (size_t i = 0; i < cap; i++) {
+            const authd_slot_t *s = &arr[i];
+            if (s->state != SLOT_FREE && conn_io_pending(&s->io) > 0u) {
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
 int evloop_drained(const evloop_t *ev)
 {
     if (ev == NULL || !ev->stopping) {
@@ -477,6 +499,16 @@ static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
             ev->in_use++;
             ev->accepted++;
             authd_log_slot(AUTHD_LOG_INFO, "accepted", s->index);
+            if (s->from_tcp) {
+                static const authd_addr_t loopback = { 4u, { 127u, 0u, 0u, 1u } };
+                conn_io_set_peer_addr(&s->io, &loopback);
+                s->addr_settled = 1;
+                if (ev->on_addr != NULL && ev->on_addr(ev->user, s) == EV_ACTION_CLOSE) {
+                    ev->closed_refused_addr++;
+                    evloop_close_slot(ev, s);
+                    continue;
+                }
+            }
         }
     }
 }

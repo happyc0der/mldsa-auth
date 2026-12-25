@@ -134,6 +134,8 @@ typedef struct {
 
     uint32_t pad_bucket;
     uint32_t rotation_due_age_s;   /* 0 = never hint; spec defines no cadence */
+    uint32_t max_rotations_per_day;/* 0 = unlimited; bounded +4 headroom for --key-leaked (F644) */
+    uint64_t pin_floor_ns;         /* <= AUTHD_PIN_FLOOR_NS keeps the 10 us floor (F288) */
     uint32_t code_ttl_s;
 
     /* Recovery policy (V4-9d, spec §10.3). These are FIELDS rather than

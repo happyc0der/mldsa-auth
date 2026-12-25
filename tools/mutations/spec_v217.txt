@@ -1,0 +1,6 @@
+LT1|^test_authd_evloop$|v396-tcp: loopback TCP burst admitted through on_addr as 127.0.0.1
+PF1|^test_authd_conn$|floor: extended pin_floor_ns waits to 50 us on injected clock
+PF2|^test_authd_evloop$|cfg: pin_floor_us 9 is out of range
+PR1|^test_authd_evloop$|v396-drain: evloop_pending_replies counts queued proto reply
+RC1|^test_authd_conn$|rotcap: plain rotation at cap is refused AUTHMSG_ERR_REJECTED
+RC2|^test_authd_conn$|rotcap: drop_tokens rotation is blocked at cap + 4

@@ -2863,6 +2863,41 @@ int main(void)
         store_close(s);
     }
 
+    /* V4-396 (F644): store_count_recent_rotations counts only superseded keys
+     * with valid_to strictly greater than since_unix. */
+    {
+        char p[600];
+        snprintf(p, sizeof p, "%s/rotcount.sqlite3", g_dir);
+        (void)unlink(p);
+        store_t *s = NULL;
+        static const uint8_t U1[] = "rc-u1", H1[] = "rc-h1", HS[] = "0123456789abcdef";
+        uint8_t pk0[STORE_PK_BYTES], pk1[STORE_PK_BYTES], pk2[STORE_PK_BYTES];
+        memset(pk0, 0x30, sizeof pk0);
+        memset(pk1, 0x31, sizeof pk1);
+        memset(pk2, 0x32, sizeof pk2);
+        size_t cnt = 99u;
+        int64_t out_at = 0;
+        CHECK(store_open(p, KEK, &s) == STORE_OK &&
+              store_enroll_device_ex(s, H1, sizeof H1 - 1u, U1, sizeof U1 - 1u,
+                                     STORE_ROLE_USER, pk0, "signup", "test", NULL, 0,
+                                     NULL, NULL) == STORE_OK,
+              "rotcount: open and enroll");
+        CHECK(store_count_recent_rotations(s, H1, sizeof H1 - 1u, 0, &cnt) == STORE_OK && cnt == 0u,
+              "rotcount: 0 before any rotation (F644)");
+        CHECK(store_rotate_key(s, H1, sizeof H1 - 1u, pk1, pk0, HS, 16u, 0, 1000, &out_at, NULL) == STORE_OK &&
+              store_rotate_key(s, H1, sizeof H1 - 1u, pk2, pk1, HS, 16u, 0, 5000, &out_at, NULL) == STORE_OK,
+              "rotcount: two rotations at t=1000 and t=5000");
+        CHECK(store_count_recent_rotations(s, H1, sizeof H1 - 1u, 0, &cnt) == STORE_OK && cnt == 2u,
+              "rotcount: counts both superseded keys after t=0 (F644)");
+        CHECK(store_count_recent_rotations(s, H1, sizeof H1 - 1u, 1000, &cnt) == STORE_OK && cnt == 1u,
+              "rotcount: valid_to == since_unix excluded (strict >) (F644)");
+        CHECK(store_count_recent_rotations(s, H1, sizeof H1 - 1u, 5000, &cnt) == STORE_OK && cnt == 0u,
+              "rotcount: 0 when all superseded keys are at or before since_unix (F644)");
+        CHECK(store_count_recent_rotations(NULL, H1, sizeof H1 - 1u, 0, &cnt) == STORE_ERR_ARG,
+              "rotcount: NULL store refused");
+        store_close(s);
+    }
+
     {
         char cmd[640];
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

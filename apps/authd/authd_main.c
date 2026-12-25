@@ -603,6 +603,8 @@ int main(int argc, char **argv)
     app.server_id_len = cfg.server_id_len;
     app.pad_bucket = cfg.pad_bucket;
     app.rotation_due_age_s = cfg.rotation_due_age_s;
+    app.max_rotations_per_day = cfg.max_rotations_per_day;
+    app.pin_floor_ns = (uint64_t)cfg.pin_floor_us * 1000u;
     app.code_ttl_s = AUTHD_LOGIN_CODE_TTL_S;
     /* Spec §10.3, by name rather than as literals: these six lines are what
      * tools/audit/check_spec_constants.sh pins, because no test can observe
@@ -636,9 +638,11 @@ int main(int argc, char **argv)
      * the ledger's array below is -- demand-zero, and nothing to free at the
      * early exits. Only the entries the configuration asks for are touched. */
     static ratelimit_entry_t limiter_table[RATELIMIT_ENTRIES_MAX];
-    if (cfg.proxy_protocol_v2) {
-        const size_t table_n = ratelimit_entries_for(cfg.rate_per_min, cfg.rate_burst, cfg.rate_global_per_sec,
-                                                     cfg.max_slots);
+    if (cfg.proxy_protocol_v2 || cfg.listen_port != 0u) {
+        const size_t table_n = cfg.proxy_protocol_v2
+                                   ? ratelimit_entries_for(cfg.rate_per_min, cfg.rate_burst,
+                                                           cfg.rate_global_per_sec, cfg.max_slots)
+                                   : (size_t)RATELIMIT_ENTRIES;
         ratelimit_init(&limiter, limiter_table, table_n,
                        cfg.rate_per_min, cfg.rate_burst,
                        cfg.rate_global_per_sec, cfg.max_conns_per_addr, app.now_ms);
@@ -908,7 +912,8 @@ int main(int argc, char **argv)
             authd_log_event(AUTHD_LOG_WARN, "sighup-ignored");
         }
         if (g_stop && !draining) {
-            authd_log_event(AUTHD_LOG_INFO, "draining");
+            authd_log_num(AUTHD_LOG_INFO, "draining", "pending",
+                          (uint64_t)evloop_pending_replies(&ev));
             evloop_stop(&ev);
             draining = 1;
         }
