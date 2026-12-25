@@ -25543,3 +25543,47 @@ stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
 6. **Campaign `v218` (`DS1–DS3`, `BD1`, `PG1–PG3`, `AD1–AD2`):** added 9
    must-kill mutations bringing the suite to 1,048 mutations across 188
    campaigns (187 Linux + `v35`), and updated spec v1.140 (errata 207–208).
+
+### V4-398 — Device `rewrap`, multi-layout keyboard walks, and recovery notices (`F900`, `F901`, `F453`)
+
+1. **`F900` (`apps/authd/client_cli.c`, `tests/test_authd_cli.c`):** added
+   `authd_client rewrap --handle H --in OLD.ek --out NEW.ek
+   (--old-passphrase-file A | --old-passphrase-prompt)
+   (--new-passphrase-file B | --new-passphrase-prompt)`. Inspects the envelope
+   header before and after `keyfile_open_kept` and refuses
+   `version != KEYFILE_VERSION` (directing `KEYFILE_VERSION_ROOT` v2 server
+   envelopes to `authd_admin rewrap`). Applies `keygen`'s passphrase policy and
+   CRLF refusal (`F465`), seals a fresh v1 envelope via `O_EXCL` + `link()` at
+   device/operator KDF parameters (`KDF_OPS_OPERATOR` / `KDF_MEM_256MIB`),
+   holds the plaintext `MLDSASK2` image in guarded memory (`secure_mem_alloc`
+   in `cmd_client_rewrap`, registered in `tests/secure_mem_sites.txt`: 40
+   sites), refuses `--in == --out` up front, checks `st_size` bounds in
+   `peek_envelope_version()`, and zeroizes all buffers on every path.
+2. **`F901` (`apps/authd/passphrase.c`, `tests/test_passphrase.c`,
+   `web/pages/enroll.html`, `apps/authd/client_cli.c`, spec §14):** kept the
+   `C_OTHER` pool, `pp_explain` strings, and `mutate_v213.py PR1` anchor
+   unchanged; added `uint32_t` UTF-8 codepoint rows to `keyboard_walk()` for
+   Russian ЙЦУКЕН (with Cyrillic uppercase and `Ё`/`ё` folding), French AZERTY,
+   and German QWERTZ (with `Ä`/`Ö`/`Ü` folding); flipped the Russian top-row
+   check in `test_passphrase.c` to assert `PP_PREDICTABLE | PP_R_KEYBOARD`; and
+   disclosed English/ASCII-only common-word dictionary coverage in
+   `enroll.html`, `authd_client` usage, and spec §14.
+3. **`F453` (`examples/site-node/server.mjs`,
+   `web/pages/{account,recover}.{html,mjs}`,
+   `tests/{web_pages,site_sessions,browser_e2e}.mjs`):** added a bounded FIFO
+   `recentRecoveries` map (max `10000`, `24 h` monotonic TTL), exposed
+   `recentRecovery: { at, revokedAll } | null` in `GET /api/me` (without any
+   `token` substring), added authenticated same-origin `POST /api/recovery-ack`,
+   and added strict optional boolean `revokeAll` (default `false`) in
+   `POST /api/recover` forwarded as `revoke=all`/`none` to `RECOVERY-USE`.
+   Account page displays `#recovery-notice` with `#recovery-ack` (cleared on
+   logout, F265); recover page adds unchecked `#revokeAll`. Following
+   `mutate_v169.py`, JavaScript changes are outside C mutation campaigns and
+   are verified by `tests/web_pages.mjs`, `tests/site_sessions.mjs`, and
+   `tests/browser_e2e.mjs` (covering notice display, dismiss, auth/CSRF on
+   `recovery-ack`, logout clear, `revokeAll` validation/behavior, TTL expiry,
+   and `!/token/i` on `/api/me`).
+4. **Campaign `v219` (`RW1–RW5`, `KW1–KW3`):** added 8 must-kill C mutations
+   bringing the suite to 1,056 mutations across 189 campaigns (188 Linux +
+   `v35`), reduced open register findings from 14 to 11, and updated spec
+   v1.141 (errata 209–211).

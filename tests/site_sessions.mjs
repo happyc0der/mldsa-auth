@@ -41,6 +41,16 @@ const siteLine = (line) => new Promise((resolve, reject) => {
   s.on('error', reject);
   s.write(line + '\n');
 });
+const siteList = (line) => new Promise((resolve, reject) => {
+  const s = createConnection(info.site);
+  let buf = '';
+  s.on('data', (d) => {
+    buf += d;
+    if (buf.endsWith('\nEND\n') || (buf.startsWith('ERR ') && buf.includes('\n'))) { s.end(); resolve(buf); }
+  });
+  s.on('error', reject);
+  s.write(line + '\n');
+});
 const pkOf = (img) => img.slice(9 + img[8]);      // MLDSAPK1: magic(8) id_len(1) id pk
 
 const servers = [];
@@ -1249,6 +1259,119 @@ try {
     const common = readFileSync(join(repo, 'web/pages/common.mjs'), 'utf8');
     check(!/\bawait fetch\(/.test(common) && (common.match(/siteFetch\(/g) || []).length === 2,
           'deadline: common.mjs\'s session() and post() both go through siteFetch, and nothing there fetches without it (F461)');
+  }
+
+  // --- F453: recentRecovery notice, recovery-ack auth/CSRF, revokeAll -------
+  {
+    const { port: fp, sessions: fs } = await start({ recoveryNoticeTtlMs: 500, recoveryNoticeMax: 2 });
+    const fb = `http://127.0.0.1:${fp}`;
+    const fget = (path, sid) => fetch(`${fb}${path}`, { headers: sid ? { Cookie: `sid=${sid}` } : {} });
+    const fpost = (path, obj, sid, extraHeaders = {}) => fetch(`${fb}${path}`, {
+      method: 'POST', body: JSON.stringify(obj),
+      headers: { ...(sid ? { Cookie: `sid=${sid}` } : {}), Origin: fb, 'Content-Type': 'application/json', ...extraHeaders } });
+    const fStepUp = async (sid, id, pass) => {
+      const st = await (await fget('/api/session', sid)).json();
+      const s = await client.login({ url: `ws://127.0.0.1:${fp}/authd/v1?state=${st.state}`, serverId: info.server_id,
+                                     serverPub, handle: id.handle, passphrase: pass, envelope: id.envelope });
+      const code = Buffer.from(s.code).toString('base64url');
+      await s.close();
+      return code;
+    };
+
+    const ruser = 'f453-user';
+    const rpass1 = 'tidal-harbor-quilted-lantern';
+    const rpass2 = 'cedar-compass-velvet-anchor';
+    const rdev = client.newIdentity(rpass1);
+    const rsu = await fpost('/api/signup', { user: ruser, invite: 'the-invite' });
+    const rsid = idOf(rsu);
+    await fpost('/api/enroll', { handle: rdev.handle, pub: hex(rdev.publicImage) }, rsid);
+    const rsess = idOf(await fget('/api/session'));
+    const rlog = await fpost('/api/login', { code: await fStepUp(rsess, rdev, rpass1) }, rsess);
+    const rLoggedIn = idOf(rlog);
+    check(rlog.status === 200 && rLoggedIn !== undefined, 'f453: logged-in session created (the canary)');
+
+    // Non-boolean revokeAll rejected with 400.
+    const badBool = await fpost('/api/recover', { user: ruser, code: 'AAAA-BBBB-CCCC-DDDD', revokeAll: 'true' });
+    check(badBool.status === 400, `f453: non-boolean revokeAll rejected with 400 (${badBool.status})`);
+
+    // Unauthenticated recovery-ack rejected with 401; cross-origin rejected with 403.
+    const unauthAck = await fpost('/api/recovery-ack', {});
+    const xOriginAck = await fpost('/api/recovery-ack', {}, rLoggedIn, { Origin: 'http://evil.example' });
+    check(unauthAck.status === 401 && xOriginAck.status === 403,
+          `f453: recovery-ack requires auth (${unauthAck.status}) and same origin (${xOriginAck.status})`);
+
+    // Mint codes and redeem one with default revokeAll=false: notice appears, prior device kept.
+    const mc = await fpost('/api/recovery-codes', { code: await fStepUp(rLoggedIn, rdev, rpass1) }, rLoggedIn);
+    const fcodes = (await mc.json()).codes;
+    check(mc.status === 200 && Array.isArray(fcodes) && fcodes.length === 5, 'f453: minted 5 recovery codes');
+
+    const rvKeep = await fpost('/api/recover', { user: ruser, code: fcodes[0], revokeAll: false });
+    check(rvKeep.status === 200, 'f453: recovery with revokeAll=false succeeds');
+    const meAfter = await (await fget('/api/me', rLoggedIn)).json();
+    check(meAfter.recentRecovery !== null && meAfter.recentRecovery.revokedAll === false &&
+          typeof meAfter.recentRecovery.at === 'string' && !/token/i.test(JSON.stringify(meAfter)),
+          `f453: /api/me exposes recentRecovery without token (${JSON.stringify(meAfter)})`);
+    const ackOk = await fpost('/api/recovery-ack', {}, rLoggedIn);
+    const meCleared = await (await fget('/api/me', rLoggedIn)).json();
+    check(ackOk.status === 200 && meCleared.recentRecovery === null,
+          `f453: recovery-ack clears recentRecovery (${ackOk.status}, ${JSON.stringify(meCleared.recentRecovery)})`);
+
+    // Recover with revokeAll=true: prior device is revoked (and session fails verify).
+    const rvDrop = await fpost('/api/recover', { user: ruser, code: fcodes[1], revokeAll: true });
+    const devList = await siteList(`LIST-DEVICES user=${hex(enc(ruser))}`);
+    const rLogAfter = await fget('/api/me', rLoggedIn);
+    check(rvDrop.status === 200 && /status=revoked/.test(devList) && rLogAfter.status === 401,
+          `f453: revokeAll=true revokes prior device and ends its session (${rvDrop.status}, me=${rLogAfter.status})`);
+
+    // TTL expiration check with a freshly enrolled device.
+    const rdev2 = client.newIdentity(rpass2);
+    await fpost('/api/enroll', { handle: rdev2.handle, pub: hex(rdev2.publicImage) }, idOf(rvDrop));
+    const rsess2 = idOf(await fget('/api/session'));
+    const rLoggedIn2 = idOf(await fpost('/api/login', { code: await fStepUp(rsess2, rdev2, rpass2) }, rsess2));
+    const beforeTtl = await (await fget('/api/me', rLoggedIn2)).json();
+    check(beforeTtl.recentRecovery !== null && beforeTtl.recentRecovery.revokedAll === true,
+          'f453: new device session sees revokedAll=true notice before TTL');
+    await sleep(600);
+    const afterTtl = await (await fget('/api/me', rLoggedIn2)).json();
+    check(afterTtl.recentRecovery === null, 'f453: recentRecovery expires after TTL');
+    void fs;
+  }
+
+  // --- F453: recoveryNoticeMax FIFO eviction across 3 distinct users --------
+  {
+    const { port: ep } = await start({ recoveryNoticeTtlMs: 60000, recoveryNoticeMax: 2, recoverBurst: 10 });
+    const eb = `http://127.0.0.1:${ep}`;
+    const eget = (path, sid) => fetch(`${eb}${path}`, { headers: sid ? { Cookie: `sid=${sid}` } : {} });
+    const epost = (path, obj, sid) => fetch(`${eb}${path}`, {
+      method: 'POST', body: JSON.stringify(obj),
+      headers: { ...(sid ? { Cookie: `sid=${sid}` } : {}), Origin: eb, 'Content-Type': 'application/json' } });
+    const eStepUp = async (sid, id, pass) => {
+      const st = await (await eget('/api/session', sid)).json();
+      const s = await client.login({ url: `ws://127.0.0.1:${ep}/authd/v1?state=${st.state}`, serverId: info.server_id,
+                                     serverPub, handle: id.handle, passphrase: pass, envelope: id.envelope });
+      const code = Buffer.from(s.code).toString('base64url');
+      await s.close();
+      return code;
+    };
+    const eSessions = [];
+    for (const u of ['f453-ev1', 'f453-ev2', 'f453-ev3']) {
+      const pass = 'tidal-harbor-quilted-lantern';
+      const dev = client.newIdentity(pass);
+      const su = idOf(await epost('/api/signup', { user: u, invite: 'the-invite' }));
+      await epost('/api/enroll', { handle: dev.handle, pub: hex(dev.publicImage) }, su);
+      const anonSid = idOf(await eget('/api/session'));
+      const li = idOf(await epost('/api/login', { code: await eStepUp(anonSid, dev, pass) }, anonSid));
+      const mc = await epost('/api/recovery-codes', { code: await eStepUp(li, dev, pass) }, li);
+      const codes = (await mc.json()).codes;
+      const rv = await epost('/api/recover', { user: u, code: codes[0] });
+      check(mc.status === 200 && rv.status === 200, `f453 eviction: recovered ${u} (${mc.status}, ${rv.status})`);
+      eSessions.push([u, li]);
+    }
+    const me1 = await (await eget('/api/me', eSessions[0][1])).json();
+    const me2 = await (await eget('/api/me', eSessions[1][1])).json();
+    const me3 = await (await eget('/api/me', eSessions[2][1])).json();
+    check(me1.recentRecovery === null && me2.recentRecovery !== null && me3.recentRecovery !== null,
+          `f453 eviction: recoveryNoticeMax=2 evicts oldest user (u1=${JSON.stringify(me1.recentRecovery)}, u2=${Boolean(me2.recentRecovery)}, u3=${Boolean(me3.recentRecovery)})`);
   }
 } catch (e) {
   check(false, `unexpected: ${e.stack || e}`);

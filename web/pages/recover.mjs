@@ -14,8 +14,9 @@ action('go', async () => {
   // The daemon already ignores hyphens in a code; spaces are dropped here.
   const user = val('user').trim();
   const code = secret('code').replace(/\s+/g, '');
+  const revokeAll = Boolean(document.getElementById('revokeAll')?.checked);
   try {
-    await post('/api/recover', { user, code });
+    await post('/api/recover', { user, code, revokeAll });
   } catch (e) {
     // V4-293, F493: F430's rule for RECOVERY-USE. A 4xx is the site's
     // refusal; anything else -- a 503, no answer in time -- does not say the

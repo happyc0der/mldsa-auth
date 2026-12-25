@@ -147,8 +147,22 @@ int main(int argc, char **argv)
               PP_OK && r.code_points == 12u && (r.reasons & PP_R_SEQUENCE) == 0u,
           "ok: twelve Cyrillic letters in no order are not a run (the control for the two above)");
     CHECK(v("\xd0\xb9\xd1\x86\xd1\x83\xd0\xba\xd0\xb5\xd0\xbd\xd0\xb3\xd1\x88\xd1\x89\xd0\xb7\xd1\x85\xd1\x8a", &r) ==
-              PP_OK,
-          "ok, and it should not be: the top row of a Russian keyboard still passes -- rows and words outside ASCII are not known to the policy (F901, open)");
+              PP_PREDICTABLE && (r.reasons & PP_R_KEYBOARD) != 0u,
+          "predictable: the top row of a Russian keyboard is a keyboard walk (F901)");
+    CHECK(v("\xd0\x99\xd1\x86\xd0\xa3\xd0\xba\xd0\x95\xd0\xbd\xd0\x93\xd1\x88\xd0\xa9\xd0\xb7\xd0\xa5\xd1\x8a", &r) ==
+              PP_PREDICTABLE && (r.reasons & PP_R_KEYBOARD) != 0u,
+          "predictable: mixed-case Russian top row is a keyboard walk (F901)");
+    CHECK(v("\xd0\x99\xd0\xa6\xd0\xa3\xd0\x9a\xd0\x95\xd0\x9d\xd0\x93\xd0\xa8\xd0\xa9\xd0\x97\xd0\xa5\xd0\xaa", &r) ==
+              PP_PREDICTABLE && (r.reasons & PP_R_KEYBOARD) != 0u,
+          "predictable: uppercase Russian top row is a keyboard walk (F901)");
+    CHECK(v("azertyuiopqs", &r) == PP_PREDICTABLE && (r.reasons & PP_R_KEYBOARD) != 0u,
+          "predictable: French AZERTY top row is a keyboard walk (F901)");
+    CHECK(v("qwertzuiop\xc3\xbc\xc3\xb6", &r) == PP_PREDICTABLE && (r.reasons & PP_R_KEYBOARD) != 0u,
+          "predictable: German QWERTZ top row is a keyboard walk (F901)");
+    CHECK(v("op\xc3\xbcl\xc3\xb6\xc3\xa4yxcvbn", &r) == PP_PREDICTABLE && (r.reasons & PP_R_KEYBOARD) != 0u,
+          "predictable: German QWERTZ umlaut and bottom row walk is caught (F901)");
+    CHECK(v("OP\xc3\x9cL\xc3\x96\xc3\x84YXCVBN", &r) == PP_PREDICTABLE && (r.reasons & PP_R_KEYBOARD) != 0u,
+          "predictable: German QWERTZ uppercase umlauts are folded for keyboard walks (F901)");
     CHECK(v("zzzzzzzzzzzz", &r) == PP_PREDICTABLE && (r.reasons & PP_R_REPEATS) != 0u && r.est_bits < PP_MIN_BITS,
           "predictable: one character repeated (also one repeated unit -- either rule refuses it)");
     /* Only the repeat discount can decide this one: four runs, no single

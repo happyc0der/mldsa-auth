@@ -567,12 +567,26 @@ try {
   // site's session), so there is no result to wait for on the page itself.
   await b2.navigate(`${origin}/recover.html`);
   await b2.waitFor("document.body.dataset.ready === '1'", 'recover.html ready');
+  const revokeDefault = await b2.eval("document.getElementById('revokeAll').checked");
+  check(revokeDefault === false, 'recovery: revokeAll checkbox defaults unchecked (F453)');
   const canary2 = await writeCanary(b2);
   await b2.eval(`document.getElementById('user').value = 'alice';
                  document.getElementById('code').value = ${JSON.stringify(codes[0])};
                  document.getElementById('go').click();`);
   await b2.waitFor("location.pathname === '/enroll.html' && document.body.dataset.ready === '1'",
                    'the redirect to enroll after a recovery code is accepted');
+  // F453: the original logged-in profile sees the recovery notice on /account.html
+  // and can dismiss it via /api/recovery-ack.
+  await b.navigate(`${origin}/account.html`);
+  await b.waitFor("document.body.dataset.ready === '1'", 'account.html ready after recovery');
+  const recNotice = await b.eval("({ text: document.getElementById('recovery-notice').textContent, hidden: document.getElementById('recovery-ack').hidden })");
+  check(/recovery code was used/.test(recNotice.text) && recNotice.hidden === false,
+        `recovery: other session sees recovery notice (${JSON.stringify(recNotice)}) (F453)`);
+  await b.eval("(() => { delete document.body.dataset.result; document.getElementById('recovery-ack').click(); })()");
+  await b.waitFor("!!document.body.dataset.result", 'recovery notice dismiss result', 6000);
+  const ackedNotice = await b.eval("({ text: document.getElementById('recovery-notice').textContent, hidden: document.getElementById('recovery-ack').hidden })");
+  check(ackedNotice.text === '' && ackedNotice.hidden === true,
+        'recovery: Dismiss clears notice and hides button (F453)');
   // V4-188, F267: with a recovery in progress the enroll page ignored the
   // account name and the invitation and enrolled the key into the RECOVERING
   // account. Someone who sat down at that browser inside the session's

@@ -182,6 +182,35 @@ const monoMs = () => Math.floor(performance.now());
 
 export async function startSite(opt) {
   const sessions = new Map();       // sid -> { sid, seen, state, user, token, signupUser, ticket }, least recently used first
+  // F453: recent recovery notices per user (bounded FIFO by recovery time, monotonic TTL).
+  const RECOVERY_NOTICE_TTL_MS = Number.isInteger(opt.recoveryNoticeTtlMs) && opt.recoveryNoticeTtlMs > 0
+    ? opt.recoveryNoticeTtlMs : 24 * 3600 * 1000;
+  const RECOVERY_NOTICE_MAX = Number.isInteger(opt.recoveryNoticeMax) && opt.recoveryNoticeMax > 0
+    ? opt.recoveryNoticeMax : 10000;
+  const recentRecoveries = new Map();   // user -> { monoAt, at, revokedAll }, oldest recovery first
+  const pruneRecentRecoveries = (now) => {
+    for (const [u, entry] of recentRecoveries) {
+      if (now - entry.monoAt < RECOVERY_NOTICE_TTL_MS && recentRecoveries.size <= RECOVERY_NOTICE_MAX) { break; }
+      recentRecoveries.delete(u);
+    }
+  };
+  const recordRecovery = (user, revokedAll) => {
+    const now = monoMs();
+    recentRecoveries.delete(user);
+    recentRecoveries.set(user, { monoAt: now, at: new Date().toISOString(), revokedAll: !!revokedAll });
+    pruneRecentRecoveries(now);
+  };
+  const getRecentRecovery = (user) => {
+    const now = monoMs();
+    pruneRecentRecoveries(now);
+    const entry = recentRecoveries.get(user);
+    if (!entry) { return null; }
+    if (now - entry.monoAt >= RECOVERY_NOTICE_TTL_MS) {
+      recentRecoveries.delete(user);
+      return null;
+    }
+    return { at: entry.at, revokedAll: entry.revokedAll };
+  };
   const csp = opt.csp ?? CSP;
   const serverPubHex = Buffer.from(opt.serverPub).toString('hex');
   // Static roots: the pages, the transport, the wasm module. Nothing else is served.
@@ -537,7 +566,10 @@ export async function startSite(opt) {
     },
     'GET /api/me': async (req, res, s) => {
       if (!s.token) { return send(res, 401, { error: 'not logged in' }); }
-      try { const r = await withAuthd((a) => verify(a, s.token)); send(res, 200, { user: r.user, handle: r.handle }); }
+      try {
+        const r = await withAuthd((a) => verify(a, s.token));
+        send(res, 200, { user: r.user, handle: r.handle, recentRecovery: getRecentRecovery(r.user) });
+      }
       catch (e) {
         // F210: only the daemon's own refusal ends the session. This used to
         // end it on ANY failure, so a daemon restart logged out every visitor
@@ -654,20 +686,30 @@ export async function startSite(opt) {
       try { send(res, 200, { codes: await withAuthd((a) => recoveryIssue(a, s.user, 5)) }); }
       catch (e) { if (away(e)) { return unavailable(res); } send(res, 403, { error: e.code }); }
     },
+    'POST /api/recovery-ack': async (req, res, s) => {
+      if (!s.token || !s.user) { return send(res, 401, { error: 'not logged in' }); }
+      recentRecoveries.delete(s.user);
+      send(res, 200, { ok: true });
+    },
     'POST /api/recover': async (req, res, s) => {
-      const { user, code } = await body(req);
+      const { user, code, revokeAll } = await body(req);
       // F743: a second recovery does not throw away the first's ticket, any
       // more than a signup does (F737) -- and is refused BEFORE its code is
       // spent or an attempt counted: nothing was guessed. Nor do two
       // requests replace one session between them.
       if (s.ticket) { return send(res, 409, { error: 'recovery-in-progress' }); }
+      if (revokeAll !== undefined && typeof revokeAll !== 'boolean') {
+        return send(res, 400, { error: 'bad-request' });
+      }
       if (!takeRecoverToken(req)) { return send(res, 429, { error: 'rate-limited' }); }
       // Strings only (V4-89, F178); authd.mjs refuses anything that is not one
       // token, and the refusal is the same single reply as every other.
       if (typeof user !== 'string' || typeof code !== 'string') { return send(res, 403, { error: 'recover-failed' }); }
       if (!claim(res, s)) { return; }
+      const revoke = revokeAll === true ? 'all' : 'none';
       try {
-        const t = await withAuthd((a) => recoveryUse(a, user, code), AUTHD_SPEND_TIMEOUT_MS);
+        const t = await withAuthd((a) => recoveryUse(a, user, code, { revoke }), AUTHD_SPEND_TIMEOUT_MS);
+        recordRecovery(user, revoke === 'all');
         await retire(s);
         rotate(res, s).ticket = { user, ticket: t.ticket, expires: t.expires };  // stays on the server, under a new id (F131)
         send(res, 200, { user });

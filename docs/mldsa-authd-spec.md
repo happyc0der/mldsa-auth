@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.140, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397)
+# mldsa-authd — deployment specification (v1.141, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397/V4-398)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -1130,6 +1130,14 @@ ticket. **The code's consumption, the ticket and every revocation are one
 transaction** (erratum 42): the recovery commits whole or not at all, as Req 14
 requires, and the live connections close only once it has committed.
 
+At the reference site (`examples/site-node/server.mjs`, erratum 211, F453),
+`POST /api/recover` accepts an optional strict boolean `revokeAll` (default
+`false`, forwarding `revoke=all` or `revoke=none` to `RECOVERY-USE`), records
+each completed recovery in a bounded FIFO map (`recentRecoveries`, default max
+`10000`, `24 h` monotonic TTL), exposes `recentRecovery: { at, revokedAll } |
+null` in `GET /api/me` (with no `token` field), and provides authenticated
+same-origin `POST /api/recovery-ack` to dismiss the notice.
+
 **Recovery of an operator is administrative.** `RECOVERY-ISSUE` and
 `RECOVERY-USE` answer `not-permitted` for a user whose role is `operator`,
 even though both are site-socket commands. Without the rule a compromised site
@@ -1232,7 +1240,14 @@ the binary back keeps its version-1 file until it no longer does.
 
 Operator and browser keys stay version 1 as written by `authd_client` and the
 browser client: no store is keyed from them. Every reader accepts both
-versions.
+versions. For a device identity key, `authd_client rewrap` (erratum 209) writes
+a fresh version-1 envelope via `O_EXCL` + `link()` at device/operator KDF
+parameters (`3` / `256 MiB`) under `keygen`'s passphrase policy and CRLF
+refusal, accepting `--old-passphrase-file`/`--old-passphrase-prompt` and
+`--new-passphrase-file`/`--new-passphrase-prompt`; it inspects the envelope
+header before and after opening and refuses version-2 (`KEYFILE_VERSION_ROOT`)
+server envelopes, directing the operator to `authd_admin rewrap` so a store
+root key can never be silently stripped.
 
 **Parameters by role:** server `ops=4, mem=256 MiB`; operator `ops=3,
 mem=256 MiB`; browser `ops=3, mem=64 MiB` (measured at 111.5 ms in wasm,
@@ -1361,10 +1376,14 @@ either may run while the other is writing. The store is in WAL mode (§9), so
 its directory must be writable by whoever runs them, a backup's included
 (erratum 80).
 
-`authd_client`: `keygen`, `login`, `rotate`. `keygen` prints the 64-hex SHA-256
+`authd_client`: `keygen`, `login`, `rotate`, `rewrap`. `keygen` prints the 64-hex SHA-256
 key fingerprint (`fp=...` and `--expect-fp ...`) on standard error so the owner
 can compare it out of band before enrollment without running `sha256sum`
-(erratum 204, F897); standard output stays strictly `<handle>\n`. `login` prints
+(erratum 204, F897); standard output stays strictly `<handle>\n`. `rewrap`
+changes a device key's passphrase under `keygen`'s rules and device KDF
+parameters (`3` / `256 MiB`), writing a fresh version-1 envelope via `O_EXCL` +
+`link()` and refusing version-2 server envelopes with guidance to use
+`authd_admin rewrap` (erratum 209, F900). `login` prints
 the login code as base64url for pasting into the site's form (milestone A has
 no browser). `--state` on `login` and `rotate` binds the code to an external
 session value and is for operators and testing only — never pass a `--state`
@@ -1407,14 +1426,15 @@ exit 3 for a `--key`, `--in` or passphrase file that is missing, unsafe,
 malformed, or not opened by the passphrase. So for `audit-verify`, 1 means
 the store was opened and read and the chain did **not** verify (or the store
 itself could not be opened), and 3 means it was never asked.
-`authd_client login` and `rotate` hold their `--key` to it too (erratum 141):
+`authd_client login`, `rotate` and `rewrap` hold their `--key`/`--in` to it too (errata 141, 209):
 3 for a device key that is missing, unsafe, malformed, or not opened by the
-passphrase. So are their `--server-pub` and the directory that holds the key
+passphrase (and, for `rewrap`, a version-2 server envelope). So are their `--server-pub` and the directory that holds the key
 (erratum 144): a public-key file that is missing or malformed, and a key
 directory that is missing or may not be opened, are 3; and so is a `--key`
-too long for the names made from it (erratum 146). For these two commands 1
+too long for the names made from it (erratum 146). For `login` and `rotate` 1
 is then a daemon that refused, could not be reached or did not answer, or a
-failure inside the tool. It is never a `--key`, a `--server-pub` or a
+failure inside the tool; for `rewrap` 1 is a passphrase-policy refusal, an
+existing `--out`, or an internal failure. It is never a `--key`, a `--server-pub` or a
 passphrase file that could not be used. A socket path or a port with no
 daemon behind it is 1: the tool cannot tell a mistyped address from a daemon
 that is down.
@@ -1618,10 +1638,12 @@ the list that holds digits of its own (2,802 of them: `blink182`,
 `agent007`) is that entry, both as the core of a passphrase with symbols
 around it and as a word inside one (erratum 115).
 It refuses the obviously weak; it does not certify strength, and the page says
-so. `apps/authd/passphrase.h` is normative for the details. What it knows of
-weak choices is English and ASCII: the list, the keyboard rows and the
-substitutions are, so a word or a keyboard row in another script is counted
-as that many unrelated characters (erratum 193; finding F901, open).
+so. `apps/authd/passphrase.h` is normative for the details. Keyboard walks
+check English QWERTY, Russian ЙЦУКЕН (with Cyrillic uppercase and `Ё`/`ё`
+folding), French AZERTY, and German QWERTZ (with `Ä`/`Ö`/`Ü` folding) rows
+(erratum 210); the `C_OTHER` pool is unchanged. What the policy knows of
+common words and substitutions remains English/ASCII only, and both the
+enrollment page and `authd_client` help text disclose that scope.
 
 **Honest limits, which the enrollment page states, not only this document:**
 an XSS on the origin can read wasm memory while the key is unlocked, and **a
@@ -3180,3 +3202,11 @@ From the defensive review of the reference site:
 |---|---|---|---|
 | 207 | 8, 13 | Keyset pagination added to `LIST-USERS [after=<hex>]`, `LIST-DEVICES user= [after=<hex>] [active=1]`, and `AUDIT-TAIL n= [after=<seq>]` returning `OK count=N more=0\|1` (ordered strictly by `user_id ASC`, `handle ASC`, and `seq ASC`, with `after=0` valid and leading-zero cursors like `01` rejected as `malformed`); legacy `too-many` and default revoked visibility remain unchanged when paging flags are omitted; `authd_admin` adds `--after`, `--all`, and `--active`. `ENROLL`'s `idempotent=1` answer is explicitly scoped to `via=site` and `via=recovery` only; `via=signup` always refuses existing users with `ERR code=user-exists` | Lets operators list >24 users, >24 devices (and filter active devices), and walk >24 audit rows without breaking legacy callers (F872), and resolves the §8 contradiction without allowing unauthenticated `OK` responses to known handle/key pairs on `via=signup` (F398) |
 | 208 | 12, 15 | Parent-directory `fsync` errors (other than `EINVAL`/`ENOTSUP`/`EROFS`) fail `publish_how`, `keyfile_promote_expect`, and `store_backup`; newly created files (`!over` and `store_backup`'s `ours`) are unlinked on error while replacement targets (`over == 1` and `keyfile_promote`) are never unlinked; macOS `fsync(2)` vs `F_FULLFSYNC` is stated accurately. Revocation, disable, and enable audit rows format `detail` as `<socket>` or `<socket>:<sanitized-reason>` (printable ASCII `0x21..0x7e` excluding `=`, capped at 96 chars) under the audit MAC chain | Reports real directory-sync failures instead of ignoring them silently (F585, F636), and places the calling socket (`admin.sock`/`site.sock`) and sanitized reason under the tamper-evident audit MAC chain (F908) |
+
+### Revision v1.141 (V4-398)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 209 | 12, 13 | Added `authd_client rewrap --handle H --in OLD.ek --out NEW.ek (--old-passphrase-file A \| --old-passphrase-prompt) (--new-passphrase-file B \| --new-passphrase-prompt)`. Inspects header version before and after `keyfile_open_kept` and refuses `version != KEYFILE_VERSION` (`KEYFILE_VERSION_ROOT` v2 server envelopes directed to `authd_admin rewrap`). Applies `keygen`'s passphrase policy and CRLF refusal (`F465`) to the new passphrase, publishes a fresh v1 envelope via `O_EXCL` + `link()` at device/operator KDF parameters (`3` / `256 MiB`), and zeroizes all buffers on every path | Gives device operators a safe passphrase-change command without weakening server root-key handling or writing device keys at server KDF parameters (F900) |
+| 210 | 14 | Extended `keyboard_walk()` with UTF-8 codepoint rows for Russian ЙЦУКЕН (plus Cyrillic uppercase and `Ё`/`ё` folding), French AZERTY, and German QWERTZ (plus `Ä`/`Ö`/`Ü` folding) while keeping `C_OTHER` pool and `pp_explain` strings unchanged. Disclosed in `web/pages/enroll.html`, `authd_client` usage, and §14 that the common-word dictionary covers English/ASCII words only | Closes multi-layout keyboard walks (including the Russian top-row test previously passing at ~79 bits) without penalizing unrelated non-ASCII passphrases, and clearly states the dictionary scope (F901) |
+| 211 | 10.3, 14 | Reference site (`examples/site-node/server.mjs`) adds a bounded FIFO `recentRecoveries` map (max `10000`, `24 h` monotonic TTL), exposes `recentRecovery: { at, revokedAll } \| null` in `GET /api/me` (without any `token` field), adds authenticated same-origin `POST /api/recovery-ack`, and accepts strict optional boolean `revokeAll` (default `false`) in `POST /api/recover` forwarded as `revoke=all`/`none` to `RECOVERY-USE`. Account page displays `#recovery-notice` with `#recovery-ack` dismiss (cleared on logout, F265); recover page adds unchecked `#revokeAll` checkbox | Alerts a user's other active sessions after a recovery code is used and lets the user opt into revoking prior devices during recovery (F453) |

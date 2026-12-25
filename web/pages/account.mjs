@@ -35,6 +35,25 @@ document.getElementById('who').textContent = me ? `Logged in as ${me.user} (${me
   // and ends its login; a login there leaves the browser logged in anew.
   : meRes.status === 409 ? 'This page\'s session was replaced in another tab (a login, sign-up or recovery there); reload this page'
   : noAnswer;
+// F453: tell other logged-in sessions when a recovery code was recently used.
+const noticeEl = document.getElementById('recovery-notice');
+const ackEl = document.getElementById('recovery-ack');
+const clearRecoveryNotice = () => {
+  if (noticeEl) { noticeEl.textContent = ''; }
+  if (ackEl) { ackEl.hidden = true; }
+};
+const showRecoveryNotice = (rec) => {
+  if (!noticeEl) { return; }
+  if (rec && typeof rec === 'object' && typeof rec.at === 'string') {
+    noticeEl.textContent = rec.revokedAll
+      ? `A recovery code was used on this account at ${rec.at} and existing devices were revoked. If this was not you, contact an administrator.`
+      : `A recovery code was used on this account at ${rec.at}. Existing devices were kept. If this was not you, rotate or revoke your devices immediately.`;
+    if (ackEl) { ackEl.hidden = false; }
+  } else {
+    clearRecoveryNotice();
+  }
+};
+showRecoveryNotice(me?.recentRecovery);
 document.body.dataset.ready = '1';
 
 // Why there is no session to act on (F237): "log in first" was said for a 503
@@ -102,10 +121,19 @@ action('codes', async () => {
 // ..." and the recovery codes just minted stayed on screen, and in the DOM,
 // under "Logged out", and the other buttons still acted for the old user.
 // Only after the site has answered: a logout that failed changes nothing.
+if (ackEl) {
+  action('recovery-ack', async () => {
+    needMe();
+    await post('/api/recovery-ack');
+    clearRecoveryNotice();
+    report(true, 'Recovery notice dismissed');
+  });
+}
 action('logout', async () => {
   await post('/api/logout');
   me = null;
   why = 401;              // logged out here: the site would now say so
+  clearRecoveryNotice();
   document.getElementById('codelist').textContent = '';
   document.getElementById('passphrase').value = '';
   document.getElementById('who').textContent = 'Not logged in';

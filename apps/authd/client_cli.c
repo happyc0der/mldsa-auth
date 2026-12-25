@@ -1,5 +1,5 @@
 /*
- * authd_client -- the device's tool (spec 13): keygen, login, rotate.
+ * authd_client -- the device's tool (spec 13): keygen, login, rotate, rewrap.
  *
  * Split out of authd_cli.c in V4-13a and rebuilt on client_core.c, the same
  * bytes-in/bytes-out core the browser build runs. What stays HERE is only
@@ -39,6 +39,7 @@
 #include "mldsa_wrap.h"
 #include "net_io.h"
 #include "passphrase.h"
+#include "secure_mem.h"
 #include "ws.h"
 
 #define LOGIN_TIMEOUT_MS  20000u
@@ -1739,7 +1740,7 @@ static int client_rotate_run(int argc, char **argv, const char *prog, int *lock_
      * that write, and a swap in the instant between the comparison and the
      * rename. The new key is sealed under the SAME
      * passphrase: the probe has only one, and changing a passphrase during a
-     * rotation is a different operation (`authd_admin rewrap`). */
+     * rotation is a different operation (`authd_client rewrap`). */
     uint8_t new_pk[MLDSA_PUBLIC_KEY_BYTES];
     /* THIS DEVICE's public half, beside its own key -- derived from --key, not
      * from --server-pub, which names someone else's file in someone else's
@@ -2154,6 +2155,208 @@ out:
     return rc;
 }
 
+/* Reads the MLDSAEK1 header before opening so a version-2 server envelope
+ * (carrying a store root key) is refused outright and directed to
+ * authd_admin rewrap. */
+static int peek_envelope_version(const char *ek_path, const char *prog, uint8_t *ver_out)
+{
+    *ver_out = 0u;
+    const int efd = open(ek_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (efd < 0) {
+        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_IO));
+        return EX_CONFIG;
+    }
+    struct stat est;
+    if (fstat(efd, &est) != 0 || !S_ISREG(est.st_mode)) {
+        (void)close(efd);
+        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_IO));
+        return EX_CONFIG;
+    }
+    if (est.st_uid != geteuid() || (est.st_mode & 077u) != 0u) {
+        (void)close(efd);
+        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_PERMISSIONS));
+        return EX_CONFIG;
+    }
+    const size_t max_total = KEYFILE_HEADER_LEN + demo_keys_sk2_image_len(64) +
+                             KEYFILE_ROOT_BYTES + crypto_aead_xchacha20poly1305_ietf_ABYTES;
+    if (est.st_size <= (off_t)KEYFILE_HEADER_LEN || (size_t)est.st_size > max_total) {
+        (void)close(efd);
+        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_FORMAT));
+        return EX_CONFIG;
+    }
+    uint8_t hdr[KEYFILE_HEADER_LEN];
+    size_t got_total = 0u;
+    while (got_total < sizeof hdr) {
+        const ssize_t nr = read(efd, hdr + got_total, sizeof hdr - got_total);
+        if (nr < 0 && errno == EINTR) { continue; }
+        if (nr <= 0) {
+            (void)close(efd);
+            (void)failed(prog, "rewrap", ek_path,
+                         keyfile_status_name(nr < 0 ? KEYFILE_ERR_IO : KEYFILE_ERR_FORMAT));
+            return EX_CONFIG;
+        }
+        got_total += (size_t)nr;
+    }
+    (void)close(efd);
+    if (memcmp(hdr, KEYFILE_MAGIC, KEYFILE_MAGIC_LEN) != 0) {
+        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_FORMAT));
+        return EX_CONFIG;
+    }
+    *ver_out = hdr[KEYFILE_MAGIC_LEN];
+    if (*ver_out == KEYFILE_VERSION_ROOT) {
+        fprintf(stderr, "%s rewrap: %s: version 2 server key envelope (carries a store root key); "
+                        "use authd_admin rewrap\n", prog, ek_path);
+        return EX_CONFIG;
+    }
+    if (*ver_out != KEYFILE_VERSION) {
+        fprintf(stderr, "%s rewrap: %s: unsupported envelope version 0x%02x; "
+                        "use authd_admin rewrap for version 2 server envelopes\n",
+                prog, ek_path, (unsigned)*ver_out);
+        return EX_CONFIG;
+    }
+    return EX_OK;
+}
+
+/* F900: change a device key's passphrase under keygen's rules (policy, CRLF
+ * refusal, prompt/file input, device KDF parameters). Refuses version-2 server
+ * envelopes so a store root key can never be silently stripped. */
+static int cmd_client_rewrap(int argc, char **argv, const char *prog)
+{
+    const char *handle = NULL, *in_path = NULL, *out_path = NULL;
+    const char *old_pass_path = NULL, *new_pass_path = NULL;
+    int old_prompt = 0, new_prompt = 0;
+    {
+        static const char *const valued[] = {
+            "--handle", "--in", "--out", "--old-passphrase-file", "--new-passphrase-file", NULL
+        };
+        if (client_refuse_repeat(argc, argv, prog, "rewrap", valued) != EX_OK) { return EX_USAGE; }
+    }
+    for (int i = 2; i < argc; i++) {
+        const int has = (i + 1 < argc);
+        if (strcmp(argv[i], "--handle") == 0 && has)                      { handle = argv[++i]; }
+        else if (strcmp(argv[i], "--in") == 0 && has)                     { in_path = argv[++i]; }
+        else if (strcmp(argv[i], "--out") == 0 && has)                    { out_path = argv[++i]; }
+        else if (strcmp(argv[i], "--old-passphrase-file") == 0 && has)    { old_pass_path = argv[++i]; }
+        else if (strcmp(argv[i], "--old-passphrase-prompt") == 0)         { old_prompt = 1; }
+        else if (strcmp(argv[i], "--new-passphrase-file") == 0 && has)    { new_pass_path = argv[++i]; }
+        else if (strcmp(argv[i], "--new-passphrase-prompt") == 0)         { new_prompt = 1; }
+        else { return unexpected(prog, "rewrap", argv[i]); }
+    }
+    const uint8_t *hid = NULL;
+    size_t hid_len = 0u;
+    if (handle == NULL || in_path == NULL || out_path == NULL ||
+        (old_pass_path == NULL) == (old_prompt == 0) ||
+        (new_pass_path == NULL) == (new_prompt == 0) ||
+        demo_parse_id(handle, &hid, &hid_len) != 0) {
+        return need(prog, "rewrap",
+                    "--handle H --in OLD.ek --out NEW.ek "
+                    "(--old-passphrase-file A | --old-passphrase-prompt) "
+                    "(--new-passphrase-file B | --new-passphrase-prompt)");
+    }
+
+    if (strcmp(in_path, out_path) == 0) {
+        return failed(prog, "rewrap", out_path, keyfile_status_name(KEYFILE_ERR_EXISTS));
+    }
+
+    uint8_t ver = 0u;
+    int rc = peek_envelope_version(in_path, prog, &ver);
+    if (rc != EX_OK) {
+        return rc;
+    }
+
+    uint8_t *old_pass = NULL, *new_pass = NULL;
+    size_t old_pass_len = 0u, new_pass_len = 0u;
+    mldsa_keypair_t kp;
+    memset(&kp, 0, sizeof kp);
+    uint8_t *sealed = NULL;
+    size_t sealed_len = 0u;
+    uint8_t *img = NULL;
+    size_t img_len = 0u;
+    uint8_t digest[KEYFILE_DIGEST_BYTES];
+    static uint8_t ek[8192];
+
+    rc = get_pass(prog, "rewrap", old_pass_path, old_prompt, in_path, 0, &old_pass, &old_pass_len);
+    if (rc != EX_OK) {
+        goto done;
+    }
+    rc = get_pass(prog, "rewrap", new_pass_path, new_prompt, NULL, 1, &new_pass, &new_pass_len);
+    if (rc != EX_OK) {
+        goto done;
+    }
+    {
+        pp_report_t rep;
+        const pp_verdict_t pp_v = pp_check(new_pass, new_pass_len, &rep);
+        if (pp_v != PP_OK) {
+            char why[160];
+            (void)pp_explain(pp_v, &rep, why, sizeof why);
+            fprintf(stderr, "%s rewrap: failed: passphrase-policy: %s\n", prog, why);
+            rc = EX_FAIL;
+            goto done;
+        }
+    }
+
+    const keyfile_status_t ko = keyfile_open_kept(in_path, hid, hid_len,
+                                                  (const char *)old_pass, old_pass_len,
+                                                  &kp, NULL, digest, &sealed, &sealed_len);
+    if (ko != KEYFILE_OK) {
+        (void)failed(prog, "rewrap", in_path, keyfile_status_name(ko));
+        rc = client_key_exit(ko);
+        goto done;
+    }
+    /* Re-verify the exact opened envelope bytes are v1 (guards against a swap
+     * between peek_envelope_version and keyfile_open_kept). */
+    if (sealed_len <= KEYFILE_MAGIC_LEN || memcmp(sealed, KEYFILE_MAGIC, KEYFILE_MAGIC_LEN) != 0 ||
+        sealed[KEYFILE_MAGIC_LEN] != KEYFILE_VERSION) {
+        fprintf(stderr, "%s rewrap: %s: version 2 or unsupported envelope; use authd_admin rewrap\n",
+                prog, in_path);
+        rc = EX_CONFIG;
+        goto done;
+    }
+
+    img_len = demo_keys_sk2_image_len(hid_len);
+    const size_t ek_len = keyfile_sealed_len(img_len);
+    if (img_len == 0u || ek_len == 0u || ek_len > sizeof ek) {
+        rc = failed(prog, "rewrap", out_path, "image-build-failed");
+        goto done;
+    }
+    img = secure_mem_alloc(img_len);
+    if (img == NULL) {
+        rc = failed(prog, "rewrap", out_path, "allocation-failed");
+        goto done;
+    }
+    if (demo_keys_build_sk2_image(img, img_len, hid, hid_len, &kp) != DEMO_KEYS_OK) {
+        rc = failed(prog, "rewrap", out_path, "image-build-failed");
+        goto done;
+    }
+    const keyfile_status_t ks = keyfile_seal_buf(ek, ek_len, img, img_len,
+                                                 (const char *)new_pass, new_pass_len,
+                                                 KDF_OPS_OPERATOR, KDF_MEM_256MIB);
+    if (ks != KEYFILE_OK) {
+        rc = failed(prog, "rewrap", out_path, keyfile_status_name(ks));
+        goto done;
+    }
+    const keyfile_status_t ws = keyfile_write_sealed(out_path, ek, ek_len);
+    if (ws != KEYFILE_OK) {
+        rc = failed(prog, "rewrap", out_path, keyfile_status_name(ws));
+        goto done;
+    }
+    printf("%s\n", out_path);
+    fprintf(stderr, "%s rewrap: wrote %s (MLDSAEK1 version 1, mode 0600); %s was not modified\n",
+            prog, out_path, in_path);
+    rc = EX_OK;
+done:
+    if (img != NULL) {
+        secure_mem_free(img, img_len);
+    }
+    sodium_memzero(ek, sizeof ek);
+    sodium_memzero(digest, sizeof digest);
+    free(sealed);
+    mldsa_keypair_free(&kp);
+    authd_secret_free(old_pass, old_pass_len);
+    authd_secret_free(new_pass, new_pass_len);
+    return rc;
+}
+
 static void client_usage(const char *prog)
 {
     fprintf(stderr,
@@ -2165,6 +2368,9 @@ static void client_usage(const char *prog)
             "  %s rotate --handle H --key H.ek (--passphrase-file PATH | --passphrase-prompt)\n"
             "            --server-id ID --server-pub server.pub (--unix PATH | --port N)\n"
             "            [--state S] [--proxy-v2] [--ws] [--key-leaked]\n"
+            "  %s rewrap --handle H --in OLD.ek --out NEW.ek\n"
+            "            (--old-passphrase-file A | --old-passphrase-prompt)\n"
+            "            (--new-passphrase-file B | --new-passphrase-prompt)\n"
             "\n"
             "keygen prints the new device handle on stdout; login prints the login code as\n"
             "base64url, for pasting into the site's form. rotate replaces this device's key\n"
@@ -2172,6 +2378,9 @@ static void client_usage(const char *prog)
             "sent, and renamed over <key> only when the daemon acknowledges. If a rotation\n"
             "is interrupted, the next login or rotate asks the daemon which key is live and\n"
             "finishes the job; nothing is ever deleted on a guess.\n"
+            "rewrap writes a new version 1 device envelope under a new passphrase using\n"
+            "keygen's passphrase rules and device KDF parameters without modifying --in;\n"
+            "it refuses version 2 server envelopes (use authd_admin rewrap for those).\n"
             "A rotation retires the old key and nothing else: tokens and recovery codes that\n"
             "were obtained with it stay valid. rotate --key-leaked asks the daemon to end\n"
             "this device's tokens and unexchanged login codes and this user's unused recovery\n"
@@ -2188,11 +2397,13 @@ static void client_usage(const char *prog)
             "untrusted page; a pasted code can be phished).\n"
             "A passphrase comes from a FILE (mode 0600, owned by you) or is typed at the\n"
             "terminal with --passphrase-prompt; never argv or the environment, which other\n"
-            "processes on this machine can read. keygen holds a new passphrase to the policy\n"
-            "the browser uses (at least 12 characters, not a common password, not\n"
-            "predictable) and asks for it twice.\n"
+            "processes on this machine can read. keygen and rewrap hold a new passphrase to\n"
+            "the policy the browser uses (at least 12 characters, not a common password, not\n"
+            "predictable) and ask for it twice when prompted; the common-word dictionary\n"
+            "covers English/ASCII words only (runs and QWERTY/AZERTY/QWERTZ/JCUKEN keyboard\n"
+            "walks are checked across layouts and scripts).\n"
             "Exit: 0 ok, 1 operation failed, 2 usage, 3 configuration.\n",
-            prog, prog, prog);
+            prog, prog, prog, prog);
 }
 
 static int client_dispatch(int argc, char **argv, const char *prog);
@@ -2212,6 +2423,7 @@ static int client_dispatch(int argc, char **argv, const char *prog)
     if (strcmp(argv[1], "keygen") == 0) { return cmd_client_keygen(argc, argv, prog); }
     if (strcmp(argv[1], "login") == 0)  { return cmd_client_login(argc, argv, prog); }
     if (strcmp(argv[1], "rotate") == 0) { return cmd_client_rotate(argc, argv, prog); }
+    if (strcmp(argv[1], "rewrap") == 0) { return cmd_client_rewrap(argc, argv, prog); }
     fprintf(stderr, "%s: unknown subcommand '%s'\n", prog, argv[1]);
     client_usage(prog);
     return EX_USAGE;

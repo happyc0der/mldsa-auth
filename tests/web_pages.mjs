@@ -34,8 +34,8 @@ globalThis.Option = class { constructor(text, value) { this.text = text; this.va
   remove() { const p = this.parent; p.options.splice(p.options.indexOf(this), 1); } };
 const IDS = { login: [['passphrase', 'go', 'forget', 'status'], ['identity']],
               enroll: [['user', 'invite', 'passphrase', 'meter', 'go', 'status'], []],
-              account: [['who', 'passphrase', 'rotate', 'codes', 'logout', 'codelist', 'status'], []],
-              recover: [['user', 'code', 'go', 'status'], []] };
+              account: [['who', 'recovery-notice', 'recovery-ack', 'passphrase', 'rotate', 'codes', 'logout', 'codelist', 'status'], []],
+              recover: [['user', 'code', 'revokeAll', 'go', 'status'], []] };
 const json = (status, body) => new Response(typeof body === 'string' ? body : JSON.stringify(body),
                                             { status, headers: { 'Content-Type': 'application/json' } });
 let loads = 0;
@@ -262,6 +262,39 @@ try {
     check(nfcPassphrase(huge) === huge && nfcPassphrase(123) === 123 && ev.join(',') === 'retry',
           `common: nfcPassphrase caps length/type and withNfcFallback runs onRetry before fallback (${ev.join(',')}) (F904)`);
     Object.defineProperty(globalThis, 'navigator', { value: prevLocks, configurable: true });
+  }
+
+  // --- F453: recentRecovery notice, ack, logout clear, and revokeAll --------
+  {
+    const at = '2026-12-25T12:00:00.000Z';
+    const { els } = await page('account', { store: new MemoryStore(), client: {} }, (url) =>
+      url === '/api/me' ? json(200, { user: 'alice', handle: 'h1', recentRecovery: { at, revokedAll: false } })
+      : url === '/api/recovery-ack' ? json(200, { ok: true })
+      : json(200, {}));
+    check(/recovery code was used/.test(els['recovery-notice'].textContent) && els['recovery-ack'].hidden === false,
+          `account: shows recentRecovery alert and Dismiss button (F453)`);
+    await els['recovery-ack'].fire('click');
+    check(els['recovery-notice'].textContent === '' && els['recovery-ack'].hidden === true,
+          'account: Dismiss posts /api/recovery-ack and clears notice (F453)');
+
+    const l = await page('account', { store: new MemoryStore(), client: {} }, (url) =>
+      url === '/api/me' ? json(200, { user: 'alice', handle: 'h1', recentRecovery: { at, revokedAll: true } })
+      : json(200, { ok: true }));
+    check(/existing devices were revoked/.test(l.els['recovery-notice'].textContent) && l.els['recovery-ack'].hidden === false,
+          'account: revokedAll=true notice mentions revoked devices (F453)');
+    await l.els.logout.fire('click');
+    check(l.els['recovery-notice'].textContent === '' && l.els['recovery-ack'].hidden === true,
+          'account: logout clears recovery notice and hides Dismiss (F453, F265)');
+
+    let sentBody = null;
+    const r = await page('recover', { store: new MemoryStore(), client: {} }, (url, init) => {
+      if (url === '/api/recover') { sentBody = JSON.parse(init.body); }
+      return json(200, { user: 'alice' });
+    });
+    r.els.user.value = 'alice'; r.els.code.value = 'ABCD-EFGH-JKLM-NPQR';
+    r.els.revokeAll.checked = true;
+    await r.els.go.fire('click');
+    check(sentBody?.revokeAll === true, `recover: sends revokeAll boolean when checked (${JSON.stringify(sentBody)}) (F453)`);
   }
 } catch (e) {
   check(false, `unexpected: ${e.stack || e}`);

@@ -1,0 +1,8 @@
+RW1|^test_authd_cli$|v398 rewrap: v2 server envelope refused with authd_admin rewrap guidance (F900)
+RW2|^test_authd_cli$|v398 rewrap: weak new passphrase rejected without creating --out (F900)
+RW3|^test_authd_cli$|v398 rewrap: CRLF new passphrase file rejected without creating --out (F900, F465)
+RW4|^test_authd_cli$|v398 rewrap: existing --out refused and left untouched (F900)
+RW5|^test_authd_cli$|v398 rewrap: output is MLDSAEK1 v1 with device KDF parameters (F900)
+KW1|^test_passphrase$|predictable: the top row of a Russian keyboard is a keyboard walk (F901)
+KW2|^test_passphrase$|predictable: German QWERTZ umlaut and bottom row walk is caught (F901)
+KW3|^test_passphrase$|predictable: uppercase Russian top row is a keyboard walk (F901)

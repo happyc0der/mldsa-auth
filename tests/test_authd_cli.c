@@ -36,6 +36,7 @@
 #include "authd_cli.h"
 #include "authd_config.h"
 #include "authd_harness.h"
+#include "cli_common.h"
 #include <sodium.h>
 
 #include "sdnotify.h"
@@ -123,6 +124,11 @@ static int unread_bytes(int fd)
 static int run_client_capture(char **argv, char *buf, size_t cap)
 {
     return run_tool_capture_stream(authd_cli_client, argv, buf, cap, stderr, 2);
+}
+
+static int run_client_capture_stdout(char **argv, char *buf, size_t cap)
+{
+    return run_tool_capture_stream(authd_cli_client, argv, buf, cap, stdout, 1);
 }
 
 static int run_admin_capture(char **argv, char *buf, size_t cap)
@@ -3498,6 +3504,157 @@ static void test_v397_paging_cli(void)
           "v397 cli: list-devices --active --after sends active=1 and hex cursor (F872)");
 }
 
+static void test_v398_client_rewrap(void)
+{
+    char dir[256], p_old[256], p_new[256], p_weak[256], p_crlf[256], p_wrong[256];
+    char ek_in[512], ek_out[512], ek_bad[512], ek_exist[512], srv_dir[256], srv_ek[512], srv_pub[512], srv_pass[256];
+    char err[2048], out[512];
+    (void)snprintf(dir, sizeof dir, "%s/v398", g_dir);
+    (void)snprintf(p_old, sizeof p_old, "%s/v398-old", g_dir);
+    (void)snprintf(p_new, sizeof p_new, "%s/v398-new", g_dir);
+    (void)snprintf(p_weak, sizeof p_weak, "%s/v398-weak", g_dir);
+    (void)snprintf(p_crlf, sizeof p_crlf, "%s/v398-crlf", g_dir);
+    (void)snprintf(p_wrong, sizeof p_wrong, "%s/v398-wrong", g_dir);
+    (void)snprintf(ek_out, sizeof ek_out, "%s/rewrapped.ek", dir);
+    (void)snprintf(ek_bad, sizeof ek_bad, "%s/should-not-exist.ek", dir);
+    (void)snprintf(ek_exist, sizeof ek_exist, "%s/existing.ek", dir);
+    (void)snprintf(srv_dir, sizeof srv_dir, "%s/v398-srv", g_dir);
+    (void)snprintf(srv_ek, sizeof srv_ek, "%s/server.ek", srv_dir);
+    (void)snprintf(srv_pub, sizeof srv_pub, "%s/server.pub", srv_dir);
+    (void)snprintf(srv_pass, sizeof srv_pass, "%s/v398-srv-pass", g_dir);
+
+    CHECK(write_file(p_old, "tidal-harbor-quilted-lantern\n", 0600) == 0 &&
+          write_file(p_new, "cedar-compass-velvet-anchor\n", 0600) == 0 &&
+          write_file(p_weak, "abc\n", 0600) == 0 &&
+          write_file(p_crlf, "cedar-compass-velvet-anchor\r\n", 0600) == 0 &&
+          write_file(p_wrong, "wrong-passphrase-for-rewrap\n", 0600) == 0 &&
+          write_file(srv_pass, "server-root-passphrase-v398\n", 0600) == 0,
+          "v398 rewrap: fixture passphrases written");
+
+    /* Generate a device key (v1) via authd_client keygen and capture its handle. */
+    char handle[128] = { 0 };
+    CHECK(run_client_capture_stdout(
+              (char *[]){ "authd_client", "keygen", "--dir", dir, "--passphrase-file", p_old, NULL },
+              handle, sizeof handle) == 0,
+          "v398 rewrap: authd_client keygen succeeded");
+    size_t hlen = strlen(handle);
+    while (hlen > 0u && (handle[hlen - 1u] == '\n' || handle[hlen - 1u] == '\r')) {
+        handle[--hlen] = '\0';
+    }
+    (void)snprintf(ek_in, sizeof ek_in, "%s/%s.ek", dir, handle);
+
+    /* Valid v1 rewrap. */
+    int rc = run_client_capture(
+        (char *[]){ "authd_client", "rewrap", "--handle", handle, "--in", ek_in, "--out", ek_out,
+                    "--old-passphrase-file", p_old, "--new-passphrase-file", p_new, NULL },
+        err, sizeof err);
+    CHECK(rc == 0 && file_size(ek_out) > 0,
+          "v398 rewrap: valid v1 rewrap succeeds and creates --out (F900)");
+
+    /* Check v1 header, device KDF parameters, same public key, new opens, old rejected. */
+    {
+        uint8_t buf[8192];
+        const long fsz = file_size(ek_out);
+        FILE *f = fopen(ek_out, "rb");
+        size_t got = (f != NULL && fsz > 0 && (size_t)fsz <= sizeof buf) ? fread(buf, 1u, (size_t)fsz, f) : 0u;
+        if (f != NULL) { (void)fclose(f); }
+        keyfile_header_t hdr;
+        memset(&hdr, 0, sizeof hdr);
+        CHECK(got == (size_t)fsz && keyfile_parse_header(buf, got, &hdr) == KEYFILE_OK &&
+              hdr.version == KEYFILE_VERSION && hdr.opslimit == KDF_OPS_OPERATOR &&
+              hdr.memlimit == KDF_MEM_256MIB,
+              "v398 rewrap: output is MLDSAEK1 v1 with device KDF parameters (F900)");
+
+        mldsa_keypair_t kp_old, kp_new;
+        memset(&kp_old, 0, sizeof kp_old);
+        memset(&kp_new, 0, sizeof kp_new);
+        const char *old_s = "tidal-harbor-quilted-lantern";
+        const char *new_s = "cedar-compass-velvet-anchor";
+        const keyfile_status_t k_old = keyfile_open(ek_in, (const uint8_t *)handle, hlen,
+                                                    old_s, strlen(old_s), &kp_old, NULL);
+        const keyfile_status_t k_new = keyfile_open(ek_out, (const uint8_t *)handle, hlen,
+                                                    new_s, strlen(new_s), &kp_new, NULL);
+        mldsa_keypair_t kp_bad;
+        memset(&kp_bad, 0, sizeof kp_bad);
+        const keyfile_status_t k_bad = keyfile_open(ek_out, (const uint8_t *)handle, hlen,
+                                                    old_s, strlen(old_s), &kp_bad, NULL);
+        CHECK(k_old == KEYFILE_OK && k_new == KEYFILE_OK && k_bad == KEYFILE_ERR_DECRYPT &&
+              memcmp(kp_old.public_key, kp_new.public_key, sizeof kp_old.public_key) == 0,
+              "v398 rewrap: new passphrase opens same pk and old passphrase is rejected (F900)");
+        mldsa_keypair_free(&kp_old);
+        mldsa_keypair_free(&kp_new);
+        mldsa_keypair_free(&kp_bad);
+    }
+
+    /* Weak new passphrase rejected without creating --out. */
+    (void)unlink(ek_bad);
+    rc = run_client_capture(
+        (char *[]){ "authd_client", "rewrap", "--handle", handle, "--in", ek_in, "--out", ek_bad,
+                    "--old-passphrase-file", p_old, "--new-passphrase-file", p_weak, NULL },
+        err, sizeof err);
+    CHECK(rc == 1 && strstr(err, "passphrase-policy") != NULL && file_size(ek_bad) < 0,
+          "v398 rewrap: weak new passphrase rejected without creating --out (F900)");
+
+    /* CRLF new passphrase file rejected without creating --out. */
+    (void)unlink(ek_bad);
+    rc = run_client_capture(
+        (char *[]){ "authd_client", "rewrap", "--handle", handle, "--in", ek_in, "--out", ek_bad,
+                    "--old-passphrase-file", p_old, "--new-passphrase-file", p_crlf, NULL },
+        err, sizeof err);
+    CHECK(rc == 3 && strstr(err, "passphrase-ends-in-cr") != NULL && file_size(ek_bad) < 0,
+          "v398 rewrap: CRLF new passphrase file rejected without creating --out (F900, F465)");
+
+    /* Existing --out refused and untouched. */
+    CHECK(write_file(ek_exist, "keep-me", 0600) == 0, "v398 rewrap: existing --out fixture");
+    rc = run_client_capture(
+        (char *[]){ "authd_client", "rewrap", "--handle", handle, "--in", ek_in, "--out", ek_exist,
+                    "--old-passphrase-file", p_old, "--new-passphrase-file", p_new, NULL },
+        err, sizeof err);
+    out[0] = '\0';
+    (void)slurp(ek_exist, out, sizeof out);
+    CHECK(rc == 1 && strstr(err, "already-exists") != NULL && strcmp(out, "keep-me") == 0,
+          "v398 rewrap: existing --out refused and left untouched (F900)");
+
+    /* Wrong --handle and wrong old passphrase refused without creating --out. */
+    (void)unlink(ek_bad);
+    rc = run_client_capture(
+        (char *[]){ "authd_client", "rewrap", "--handle", "d1deadbeef", "--in", ek_in, "--out", ek_bad,
+                    "--old-passphrase-file", p_old, "--new-passphrase-file", p_new, NULL },
+        err, sizeof err);
+    CHECK(rc == 3 && strstr(err, "id-mismatch") != NULL && file_size(ek_bad) < 0,
+          "v398 rewrap: wrong --handle refused without creating --out (F900)");
+
+    (void)unlink(ek_bad);
+    rc = run_client_capture(
+        (char *[]){ "authd_client", "rewrap", "--handle", handle, "--in", ek_in, "--out", ek_bad,
+                    "--old-passphrase-file", p_wrong, "--new-passphrase-file", p_new, NULL },
+        err, sizeof err);
+    CHECK(rc == 3 && strstr(err, "decryption-failed") != NULL && file_size(ek_bad) < 0,
+          "v398 rewrap: wrong old passphrase refused without creating --out (F900)");
+
+    /* Repeated flag rejected as usage error. */
+    rc = run_client_capture(
+        (char *[]){ "authd_client", "rewrap", "--handle", handle, "--handle", handle,
+                    "--in", ek_in, "--out", ek_bad,
+                    "--old-passphrase-file", p_old, "--new-passphrase-file", p_new, NULL },
+        err, sizeof err);
+    CHECK(rc == 2 && strstr(err, "more than once") != NULL && file_size(ek_bad) < 0,
+          "v398 rewrap: repeated flag refused as usage error (F900, F552)");
+
+    /* Version-2 KEYFILE_VERSION_ROOT server envelope refused with authd_admin rewrap guidance. */
+    CHECK(mkdir(srv_dir, 0700) == 0 &&
+          RUN_ADMIN("keygen-server", "--key", srv_ek, "--pub", srv_pub,
+                    "--server-id", "srv398", "--passphrase-file", srv_pass) == 0,
+          "v398 rewrap: generated v2 server envelope fixture");
+    (void)unlink(ek_bad);
+    rc = run_client_capture(
+        (char *[]){ "authd_client", "rewrap", "--handle", "srv398", "--in", srv_ek, "--out", ek_bad,
+                    "--old-passphrase-file", srv_pass, "--new-passphrase-file", p_new, NULL },
+        err, sizeof err);
+    CHECK(rc == 3 && strstr(err, "authd_admin rewrap") != NULL && file_size(ek_bad) < 0,
+          "v398 rewrap: v2 server envelope refused with authd_admin rewrap guidance (F900)");
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -3540,6 +3697,7 @@ int main(void)
     test_keygen_crlf();
     test_v380_admin();
     test_v397_paging_cli();
+    test_v398_client_rewrap();
 
     char cmd[512];
     (void)snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

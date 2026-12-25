@@ -27,6 +27,7 @@ apps/authd/cli_prompt.c|uint8_t *buf = secure_mem_alloc(cap);
 apps/authd/cli_prompt.c|uint8_t *exact = secure_mem_alloc(len);
 apps/authd/authd_main.c|uint8_t *kek = secure_mem_alloc(STORE_KEK_BYTES);
 apps/authd/client_core.c|uint8_t *img = secure_mem_alloc(img_len);
+apps/authd/client_cli.c|img = secure_mem_alloc(img_len);
 apps/authd/keyfile.c|uint8_t *key = secure_mem_alloc(crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
 apps/authd/keyfile.c|uint8_t *pt = secure_mem_alloc(pt_len);
 apps/authd/keyfile.c|uint8_t *out = secure_mem_alloc(total);

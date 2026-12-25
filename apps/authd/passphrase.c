@@ -40,6 +40,47 @@ static const char *const KEYBOARD_ROWS[] = {
     "qwertyuiop", "asdfghjkl", "zxcvbnm", "1234567890", "!@#$%^&*()",
 };
 
+/* Multi-layout keyboard rows (F901) as NUL-terminated Unicode code points:
+ * Russian ЙЦУКЕН, French AZERTY, and German QWERTZ (with umlauts). */
+static const uint32_t ROW_JCUKEN_1[] = {
+    0x0439u, 0x0446u, 0x0443u, 0x043Au, 0x0435u, 0x043Du,
+    0x0433u, 0x0448u, 0x0449u, 0x0437u, 0x0445u, 0x044Au, 0u
+};
+static const uint32_t ROW_JCUKEN_2[] = {
+    0x0444u, 0x044Bu, 0x0432u, 0x0430u, 0x043Fu, 0x0440u,
+    0x043Eu, 0x043Bu, 0x0434u, 0x0436u, 0x044Du, 0u
+};
+static const uint32_t ROW_JCUKEN_3[] = {
+    0x044Fu, 0x0447u, 0x0441u, 0x043Cu, 0x0438u, 0x0442u,
+    0x044Cu, 0x0431u, 0x044Eu, 0u
+};
+static const uint32_t *const KEYBOARD_ROWS_CYRILLIC[] = {
+    ROW_JCUKEN_1, ROW_JCUKEN_2, ROW_JCUKEN_3,
+};
+
+static const uint32_t ROW_AZERTY_1[] = {
+    'a', 'z', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 0u
+};
+static const uint32_t ROW_AZERTY_2[] = {
+    'q', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'm', 0u
+};
+static const uint32_t ROW_AZERTY_3[] = {
+    'w', 'x', 'c', 'v', 'b', 'n', 0u
+};
+static const uint32_t ROW_QWERTZ_1[] = {
+    'q', 'w', 'e', 'r', 't', 'z', 'u', 'i', 'o', 'p', 0x00FCu, 0u
+};
+static const uint32_t ROW_QWERTZ_2[] = {
+    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 0x00F6u, 0x00E4u, 0u
+};
+static const uint32_t ROW_QWERTZ_3[] = {
+    'y', 'x', 'c', 'v', 'b', 'n', 'm', 0u
+};
+static const uint32_t *const KEYBOARD_ROWS_ALT_LATIN[] = {
+    ROW_AZERTY_1, ROW_AZERTY_2, ROW_AZERTY_3,
+    ROW_QWERTZ_1, ROW_QWERTZ_2, ROW_QWERTZ_3,
+};
+
 size_t pp_explain(pp_verdict_t v, const pp_report_t *report, char *out, size_t cap)
 {
     if (out == NULL || cap == 0u) {
@@ -248,18 +289,55 @@ static int common_match_one(const uint32_t *cp, size_t n)
     return hit;
 }
 
+/* Case-folding for multi-layout keyboard walk matching (ASCII, Cyrillic, and
+ * German umlauts). Leaves common-word lookup folding unchanged. */
+static uint32_t fold_walk(uint32_t c)
+{
+    if (c >= 'A' && c <= 'Z') { return c + 32u; }
+    if (c >= 0x0410u && c <= 0x042Fu) { return c + 0x20u; }
+    if (c == 0x0401u) { return 0x0451u; }
+    if (c == 0x00C4u || c == 0x00D6u || c == 0x00DCu) { return c + 0x20u; }
+    return c;
+}
+
+static int cp_row_walk(const uint32_t *row, uint32_t a, uint32_t b, uint32_t c)
+{
+    for (size_t i = 0; row[i] != 0u && row[i + 1u] != 0u && row[i + 2u] != 0u; i++) {
+        if (row[i] == a && row[i + 1u] == b && row[i + 2u] == c) {
+            return 1;
+        }
+        if (row[i] == c && row[i + 1u] == b && row[i + 2u] == a) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* 1 when a, b, c (folded) are consecutive along one keyboard row, in either
  * direction. */
 static int keyboard_walk(uint32_t a, uint32_t b, uint32_t c)
 {
-    a = fold(a); b = fold(b); c = fold(c);
+    a = fold_walk(a); b = fold_walk(b); c = fold_walk(c);
+    if (a == 0u || b == 0u || c == 0u) {
+        return 0;
+    }
     for (size_t r = 0; r < sizeof KEYBOARD_ROWS / sizeof KEYBOARD_ROWS[0]; r++) {
         const char *row = KEYBOARD_ROWS[r];
         const char *pa = (a < 0x80u) ? strchr(row, (int)a) : NULL;
         const char *pb = (b < 0x80u) ? strchr(row, (int)b) : NULL;
         const char *pc = (c < 0x80u) ? strchr(row, (int)c) : NULL;
-        if (a != 0u && b != 0u && c != 0u && pa != NULL && pb != NULL && pc != NULL &&
+        if (pa != NULL && pb != NULL && pc != NULL &&
             ((pb == pa + 1 && pc == pb + 1) || (pb == pa - 1 && pc == pb - 1))) {
+            return 1;
+        }
+    }
+    for (size_t r = 0; r < sizeof KEYBOARD_ROWS_CYRILLIC / sizeof KEYBOARD_ROWS_CYRILLIC[0]; r++) {
+        if (cp_row_walk(KEYBOARD_ROWS_CYRILLIC[r], a, b, c)) {
+            return 1;
+        }
+    }
+    for (size_t r = 0; r < sizeof KEYBOARD_ROWS_ALT_LATIN / sizeof KEYBOARD_ROWS_ALT_LATIN[0]; r++) {
+        if (cp_row_walk(KEYBOARD_ROWS_ALT_LATIN[r], a, b, c)) {
             return 1;
         }
     }
