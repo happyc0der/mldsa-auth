@@ -2708,6 +2708,253 @@ static void test_v396_loopback_ratelimit(void)
     (void)close(tfd);
 }
 
+/* V4-399 (F910): shorter pre-ClientHello timeout, promotion to hs_deadline_ms
+ * on first frame (even with slot->user == NULL), deaf_ms shift of
+ * hs_deadline_ms, grace-guarded oldest-silent-slot eviction when pool is full,
+ * and no eviction on tcp_cap refusal. */
+static void test_v399_pre_hello_and_evict(void)
+{
+    /* 1. pre_hello_timeout_ms closes silent slot early; first frame promotes
+     * deadline to hs_deadline_ms; deaf_ms shifts hs_deadline_ms. */
+    {
+        enum { NSLOTS = 2 };
+        static authd_slot_t slots[NSLOTS];
+        evloop_t ev;
+        harness_t h;
+        int lfd = -1;
+        uint16_t port = 0;
+        memset(&h, 0, sizeof h);
+        CHECK(listener_open_loopback(0, 8, &lfd, &port) == LISTENER_OK &&
+              evloop_init(&ev, slots, NSLOTS, 5000u, 20000u, on_frame, on_close, &h) == 0 &&
+              evloop_add_listener(&ev, lfd, (uid_t)-1) == 0,
+              "v399-ph: loop init");
+        evloop_set_pre_hello_timeout(&ev, 1000u);
+
+        int c1 = dial(port);
+        (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == 1u);
+        CHECK(slots[0].frame_seen == 0 && slots[0].deadline_ms == 2000u &&
+              slots[0].hs_deadline_ms == 6000u,
+              "v399-ph: silent slot gets pre_hello_timeout_ms with full hs_deadline_ms saved (F910)");
+
+        /* Alive at 1999, closed at 2000. */
+        pump_n(&ev, 1999u, 2);
+        CHECK(evloop_active(&ev) == 1u,
+              "v399-ph: silent slot stays alive 1 ms before pre_hello_timeout_ms (F910)");
+        (void)evloop_run_once(&ev, 0, 2000u);
+        CHECK(evloop_active(&ev) == 0u && ev.closed_deadline == 1u,
+              "v399-ph: silent slot closed at pre_hello_timeout_ms (F910)");
+        if (c1 >= 0) { (void)close(c1); }
+
+        /* First frame promotes deadline_ms to hs_deadline_ms (even with slot->user == NULL);
+         * deaf_ms before promotion shifts both deadline_ms and hs_deadline_ms, and
+         * promotion clears hs_deadline_ms so dead deadlines are not shifted. */
+        int c2 = dial(port);
+        (void)PUMP_UNTIL(&ev, 3000u, evloop_active(&ev) == 1u);
+        CHECK(slots[0].deadline_ms == 4000u && slots[0].hs_deadline_ms == 8000u &&
+              slots[0].user == NULL,
+              "v399-ph: second silent slot armed at 4000/8000 with NULL user (F910)");
+
+        /* deaf_ms shifts both deadline_ms and hs_deadline_ms before promotion:
+         * trigger evloop_note_time() from a handler on a second slot so late_ms
+         * is live for that iteration. */
+        uint8_t f[4 + 2];
+        put_be32(f, 2u);
+        memcpy(f + 4, "ch", 2u);
+        int c_trig = dial(port);
+        (void)PUMP_UNTIL(&ev, 3100u, evloop_active(&ev) == 2u);
+        h.note_ev = &ev;
+        h.note_ms = 3700u;
+        CHECK(write(c_trig, f, sizeof f) == (ssize_t)sizeof f, "v399-ph: send trigger frame");
+        (void)PUMP_UNTIL(&ev, 3200u, h.frames == 1);
+        h.note_ev = NULL;
+        if (c_trig >= 0) { (void)close(c_trig); }
+        CHECK(slots[0].deadline_ms == 4500u && slots[0].hs_deadline_ms == 8500u,
+              "v399-ph: deaf_ms shifts hs_deadline_ms alongside deadline_ms (F910)");
+
+        CHECK(write(c2, f, sizeof f) == (ssize_t)sizeof f, "v399-ph: send first frame");
+        (void)PUMP_UNTIL(&ev, 3200u, h.frames == 2);
+        CHECK(slots[0].frame_seen == 1 && slots[0].user == NULL &&
+              slots[0].deadline_ms == 8500u && slots[0].hs_deadline_ms == 0u,
+              "v399-ph: first frame promotes deadline_ms to hs_deadline_ms without needing slot->user (F910)");
+
+        /* Survives past old pre-hello deadline (4500) and past 8499; closes at 8500. */
+        pump_n(&ev, 5000u, 2);
+        CHECK(evloop_active(&ev) == 1u,
+              "v399-ph: slot that sent a frame survives past pre_hello_timeout_ms (F910)");
+        (void)evloop_run_once(&ev, 0, 8499u);
+        CHECK(evloop_active(&ev) == 1u,
+              "v399-ph: slot survives 1 ms before shifted hs_deadline_ms (F910)");
+        (void)evloop_run_once(&ev, 0, 8500u);
+        CHECK(evloop_active(&ev) == 0u && ev.closed_deadline == 2u,
+              "v399-ph: slot closes at shifted hs_deadline_ms (F910)");
+        if (c2 >= 0) { (void)close(c2); }
+        evloop_close_all(&ev);
+        (void)close(lfd);
+    }
+
+    /* 2. Grace-guarded oldest-silent-slot eviction when pool is full. */
+    {
+        enum { NSLOTS = 2 };
+        static authd_slot_t slots[NSLOTS];
+        evloop_t ev;
+        harness_t h;
+        int lfd = -1;
+        uint16_t port = 0;
+        memset(&h, 0, sizeof h);
+        CHECK(listener_open_loopback(0, 8, &lfd, &port) == LISTENER_OK &&
+              evloop_init(&ev, slots, NSLOTS, 10000u, 20000u, on_frame, on_close, &h) == 0 &&
+              evloop_add_listener(&ev, lfd, (uid_t)-1) == 0,
+              "v399-evict: loop init");
+        evloop_set_pre_hello_evict(&ev, 1500u);
+
+        char *lb = NULL;
+        size_t ll = 0;
+        FILE *lf = open_memstream(&lb, &ll);
+        CHECK(lf != NULL, "v399-evict: log capture");
+        authd_log_init(lf, AUTHD_LOG_WARN);
+
+        /* Slot 0 opened at 1000 (will send frame), slot 1 opened at 1100 (silent). */
+        int c0 = dial(port);
+        (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == 1u);
+        int c1 = dial(port);
+        (void)PUMP_UNTIL(&ev, 1100u, evloop_active(&ev) == 2u);
+
+        /* Young slots (< 1500 ms) are NOT evicted: c_young at 2499 (slot 0 age 1499) is refused. */
+        int c_young = dial(port);
+        (void)PUMP_UNTIL(&ev, 2499u, ev.refused_no_slot == 1u);
+        CHECK(ev.evicted_pre_hello == 0u && ev.refused_no_slot == 1u,
+              "v399-evict: silent slot younger than grace_ms is NOT evicted (F910)");
+        if (c_young >= 0) { (void)close(c_young); }
+
+        /* Send a frame on slot 0 so it has frame_seen == 1 (protected even though oldest). */
+        uint8_t f[4 + 2];
+        put_be32(f, 2u);
+        memcpy(f + 4, "hi", 2u);
+        CHECK(write(c0, f, sizeof f) == (ssize_t)sizeof f, "v399-evict: send frame on slot 0");
+        (void)PUMP_UNTIL(&ev, 1200u, h.frames == 1);
+        CHECK(slots[0].frame_seen == 1 && slots[1].frame_seen == 0,
+              "v399-evict: slot 0 marked frame_seen, slot 1 still silent (F910)");
+
+        /* At 2600 (slot 1 age = 1500 ms >= grace_ms), slot 1 is evicted; slot 0 is kept. */
+        int c2 = dial(port);
+        (void)PUMP_UNTIL(&ev, 2600u, ev.evicted_pre_hello == 1u);
+        fflush(lf);
+        CHECK(ev.evicted_pre_hello == 1u && ev.in_use == 2u &&
+              slots[0].fd >= 0 && slots[0].frame_seen == 1 &&
+              slots[1].opened_ms == 2600u && slots[1].frame_seen == 0,
+              "v399-evict: oldest silent slot past grace evicted; frame_seen slot protected (F910)");
+        CHECK(lb != NULL && strstr(lb, "event=evicted-pre-hello slot=1") != NULL,
+              "v399-evict: evicted-pre-hello WARN logged for evicted slot (F910)");
+
+        /* If every slot has frame_seen == 1, eviction does not fire. */
+        CHECK(write(c2, f, sizeof f) == (ssize_t)sizeof f, "v399-evict: send frame on slot 1");
+        (void)PUMP_UNTIL(&ev, 2700u, h.frames == 2);
+        int c3 = dial(port);
+        (void)PUMP_UNTIL(&ev, 9000u, ev.refused_no_slot == 2u);
+        CHECK(ev.evicted_pre_hello == 1u && ev.refused_no_slot == 2u,
+              "v399-evict: frame_seen slots are never evicted even past grace_ms (F910)");
+        if (c3 >= 0) { (void)close(c3); }
+
+        authd_log_init(stderr, AUTHD_LOG_ERROR);
+        if (lf != NULL) { fclose(lf); }
+        free(lb);
+        if (c0 >= 0) { (void)close(c0); }
+        if (c1 >= 0) { (void)close(c1); }
+        if (c2 >= 0) { (void)close(c2); }
+        evloop_close_all(&ev);
+        (void)close(lfd);
+    }
+
+    /* 3. tcp_cap refusal does NOT evict a silent WS slot. */
+    {
+        enum { NSLOTS = 4 };
+        static authd_slot_t slots[NSLOTS];
+        evloop_t ev;
+        harness_t h;
+        int tfd = -1, wfd = -1;
+        uint16_t tport = 0, wport = 0;
+        memset(&h, 0, sizeof h);
+        CHECK(listener_open_loopback(0, 8, &tfd, &tport) == LISTENER_OK &&
+              listener_open_loopback(0, 8, &wfd, &wport) == LISTENER_OK &&
+              evloop_init(&ev, slots, NSLOTS, 10000u, 20000u, on_frame, on_close, &h) == 0 &&
+              evloop_add_listener(&ev, tfd, (uid_t)-1) == 0 &&
+              evloop_add_ws_listener(&ev, wfd, NULL, 0u, 0) == 0,
+              "v399-tcpcap: init");
+        evloop_set_pre_hello_evict(&ev, 100u);
+
+        int tc = dial(tport);
+        (void)PUMP_UNTIL(&ev, 1000u, ev.tcp_in_use == 1u);
+        int wc = dial(wport);
+        (void)PUMP_UNTIL(&ev, 1000u, ev.in_use == 2u);
+        /* 2nd TCP hits tcp_cap = 4 / 4 = 1 even though pool has free slots and tc is past grace. */
+        int tc2 = dial(tport);
+        (void)PUMP_UNTIL(&ev, 5000u, ev.refused_no_slot == 1u);
+        CHECK(ev.evicted_pre_hello == 0u && ev.tcp_in_use == 1u && ev.in_use == 2u,
+              "v399-tcpcap: tcp_cap refusal does NOT evict silent slot (F910)");
+        if (tc >= 0) { (void)close(tc); }
+        if (tc2 >= 0) { (void)close(tc2); }
+        if (wc >= 0) { (void)close(wc); }
+        evloop_close_all(&ev);
+        (void)close(tfd);
+        (void)close(wfd);
+    }
+
+    /* 4. Evicting a victim on the same poll turn as its POLLERR/POLLHUP must
+     * not kill the newly accepted connection occupying the recycled slot. */
+    {
+        enum { NSLOTS = 1 };
+        static authd_slot_t slots[NSLOTS];
+        evloop_t ev;
+        harness_t h;
+        int lfd = -1;
+        uint16_t port = 0;
+        memset(&h, 0, sizeof h);
+        CHECK(listener_open_loopback(0, 8, &lfd, &port) == LISTENER_OK &&
+              evloop_init(&ev, slots, NSLOTS, 10000u, 20000u, on_frame, on_close, &h) == 0 &&
+              evloop_add_listener(&ev, lfd, (uid_t)-1) == 0,
+              "v399-gen: loop init");
+        evloop_set_pre_hello_evict(&ev, 100u);
+
+        int c_old = dial(port);
+        (void)PUMP_UNTIL(&ev, 1000u, evloop_active(&ev) == 1u);
+        const uint64_t gen_old = slots[0].gen;
+        const int victim_fd = slots[0].fd;
+
+        /* Reset victim socket and dial replacement before pumping evloop so
+         * both POLLERR/POLLHUP on victim_fd and POLLIN on lfd are ready on the
+         * same poll turn. */
+        struct linger lg = { 1, 0 };
+        (void)setsockopt(c_old, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
+        (void)close(c_old);
+        int c_new = dial(port);
+        int both_ready = 0;
+        for (int i = 0; i < 50; i++) {
+            struct pollfd pf[2];
+            pf[0].fd = victim_fd;
+            pf[0].events = POLLIN;
+            pf[0].revents = 0;
+            pf[1].fd = lfd;
+            pf[1].events = POLLIN;
+            pf[1].revents = 0;
+            if (poll(pf, 2, 10) > 0 &&
+                (pf[0].revents & (POLLERR | POLLHUP | POLLIN)) != 0 &&
+                (pf[1].revents & POLLIN) != 0) {
+                both_ready = 1;
+                break;
+            }
+        }
+        CHECK(both_ready, "v399-gen: victim hangup/reset and new arrival ready together (F910)");
+        (void)evloop_run_once(&ev, 0, 2000u);
+        CHECK(ev.evicted_pre_hello == 1u && ev.in_use == 1u &&
+              slots[0].state == SLOT_ACTIVE && slots[0].opened_ms == 2000u &&
+              slots[0].gen != gen_old && slots[0].gen != 0u,
+              "v399-gen: recycled slot ignores victim's stale poll revents (F910)");
+        if (c_new >= 0) { (void)close(c_new); }
+        evloop_close_all(&ev);
+        (void)close(lfd);
+    }
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -2762,6 +3009,7 @@ int main(void)
     test_wall_clock();
     test_v385_tcp_cap_and_refuse_throttle();
     test_v396_loopback_ratelimit();
+    test_v399_pre_hello_and_evict();
     printf("%s: test_authd_evloop (%d checks)\n", g_fail ? "FAIL" : "PASS", g_checks);
     return g_fail ? 1 : 0;
 }

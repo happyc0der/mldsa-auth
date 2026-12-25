@@ -423,10 +423,17 @@ cc_status_t cc_login_on_record(cc_t *cc, const uint8_t *msg, size_t msg_len, aut
      * two keys must not count it as either being refused. Any other code is
      * still an unexpected message. */
     uint8_t err = 0;
+    const int rate_limited = (as != AUTHMSG_OK &&
+                              authmsg_decode_error(cc->pt, pt_len, &err) == AUTHMSG_OK &&
+                              err == AUTHMSG_ERR_RATE_LIMITED);
     const int unanswered = (as != AUTHMSG_OK &&
                             authmsg_decode_error(cc->pt, pt_len, &err) == AUTHMSG_OK &&
                             err == AUTHMSG_ERR_INTERNAL);
     sodium_memzero(cc->pt, pt_len);
+    if (rate_limited) {
+        memset(code_out, 0, sizeof *code_out);
+        return fail(cc, CC_ERR_UNANSWERED, CC_DIAG_MESSAGE, "login-code", "login rate-limited");
+    }
     if (unanswered) {
         memset(code_out, 0, sizeof *code_out);
         return fail(cc, CC_ERR_UNANSWERED, CC_DIAG_MESSAGE, "login-code", "the daemon could not record the login");

@@ -340,24 +340,19 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* The ledger is sized from the operator's own max_slots, capped at the
-     * MEASURED scan ceiling. find_slot is a constant-time full scan, so the
-     * per-handshake cost is linear in capacity, and 2,048 is the largest
-     * capacity that stays inside the 100 us budget (V4-2 S2, corrected in
-     * V4-12 to five walks per handshake rather than four).
+    /* The replay ledger is sized via authd_config_effective_ledger_cap()
+     * (F911): explicit replay_ledger_slots if set (bounded to
+     * min(max_slots, HANDSHAKE_PENDING_EXT_MAX)..HANDSHAKE_PENDING_EXT_MAX),
+     * otherwise max(min(max_slots, HANDSHAKE_PENDING_EXT_MAX), 1024) capped at
+     * HANDSHAKE_PENDING_EXT_MAX (2048, the measured constant-time scan
+     * ceiling).
      *
-     * TWO ceilings, and this raises only the first. Capacity is the THROUGHPUT
-     * ceiling, because a successful handshake leaves a CONSUMED tombstone that
-     * only expiry reclaims (audit finding F1), so the sustained rate is
-     * capacity / handshake_timeout_ms -- 25.6/s at 256, 205/s at 2,048 with
-     * the default 10 s timeout. The scan cost is the LATENCY ceiling. The TTL
-     * is the other lever and it is already the operator's.
-     *
-     * The TTL is the handshake timeout, so the library's "the timeout must not
-     * exceed the TTL" invariant holds by construction. */
-    const size_t ledger_cap = ((size_t)cfg.max_slots < (size_t)HANDSHAKE_PENDING_EXT_MAX)
-                                  ? (size_t)cfg.max_slots
-                                  : (size_t)HANDSHAKE_PENDING_EXT_MAX;
+     * A successful handshake leaves a CONSUMED tombstone reclaimed only at
+     * expiry (F1), so sustained throughput is capacity / handshake_timeout_ms
+     * (102.4/s at the 1024 default floor, 205/s at 2048 with the default 10 s
+     * timeout). The TTL is the handshake timeout, so the library's "timeout
+     * must not exceed TTL" invariant holds by construction. */
+    const size_t ledger_cap = authd_config_effective_ledger_cap(&cfg);
 
     /* Slots and connections: two allocations, at startup, sized by the
      * operator's budget. After this neither the loop nor the connection layer
@@ -604,6 +599,8 @@ int main(int argc, char **argv)
     app.pad_bucket = cfg.pad_bucket;
     app.rotation_due_age_s = cfg.rotation_due_age_s;
     app.max_rotations_per_day = cfg.max_rotations_per_day;
+    app.max_logins_per_handle_per_min = cfg.max_logins_per_handle_per_min;
+    authd_conn_init_login_limiter(&app);
     app.pin_floor_ns = (uint64_t)cfg.pin_floor_us * 1000u;
     app.code_ttl_s = AUTHD_LOGIN_CODE_TTL_S;
     /* Spec §10.3, by name rather than as literals: these six lines are what
@@ -683,6 +680,8 @@ int main(int argc, char **argv)
         authd_log_say("mldsa-authd: event loop init failed\n");
         goto listener_failed;
     }
+    evloop_set_pre_hello_timeout(&ev, cfg.pre_hello_timeout_ms);
+    evloop_set_pre_hello_evict(&ev, cfg.pre_hello_evict_grace_ms);
     app.ev = &ev;
     if (evloop_set_on_addr(&ev, authd_conn_on_addr) != 0) {
         authd_log_say("mldsa-authd: address callback init failed\n");

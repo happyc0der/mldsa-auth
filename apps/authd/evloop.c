@@ -89,6 +89,20 @@ int evloop_set_slot_cap(evloop_t *ev, size_t cap)
     return 0;
 }
 
+void evloop_set_pre_hello_timeout(evloop_t *ev, uint32_t ms)
+{
+    if (ev != NULL) {
+        ev->pre_hello_timeout_ms = ms;
+    }
+}
+
+void evloop_set_pre_hello_evict(evloop_t *ev, uint32_t grace_ms)
+{
+    if (ev != NULL) {
+        ev->pre_hello_evict_grace_ms = grace_ms;
+    }
+}
+
 int evloop_set_local(evloop_t *ev, authd_slot_t *local_slots, size_t n_local_slots,
                      evloop_on_line_fn on_line)
 {
@@ -236,7 +250,10 @@ void evloop_close_slot(evloop_t *ev, authd_slot_t *s)
      * accept, so nothing is restored here -- conn_io_reset above has already
      * zeroed the WebSocket state, which is what must not survive a slot. */
     s->state = SLOT_FREE;
+    if (++ev->next_slot_gen == 0u) { ev->next_slot_gen = 1u; }
+    s->gen = ev->next_slot_gen;
     s->deadline_ms = 0;
+    s->hs_deadline_ms = 0;
     s->opened_ms = 0;
     s->user = NULL;
     s->is_admin = 0;
@@ -245,6 +262,7 @@ void evloop_close_slot(evloop_t *ev, authd_slot_t *s)
     const int was_tcp = s->from_tcp;
     s->from_tcp = 0;
     s->established = 0;
+    s->frame_seen = 0;
     s->peer.uid = (uid_t)-1;
     s->peer.pid = 0;
     if (local) {
@@ -395,6 +413,59 @@ int evloop_peer_reject_may_say(evloop_t *ev, size_t li, uint64_t uid, uint64_t n
     return 1;
 }
 
+static int listener_tcp_capped(const evloop_t *ev, size_t li)
+{
+    if (ev->listen_kind[li] != SLOT_KIND_PROTO || ev->listen_ws[li]) {
+        return 0;
+    }
+    int has_ws = 0;
+    for (size_t i = 0; i < ev->n_listeners; i++) {
+        if (ev->listen_kind[i] == SLOT_KIND_PROTO && ev->listen_ws[i] && ev->listen_fd[i] >= 0) {
+            has_ws = 1;
+            break;
+        }
+    }
+    if (!has_ws) {
+        return 0;
+    }
+    size_t tcp_cap = ev->slot_cap / 4u;
+    if (tcp_cap > 16u) { tcp_cap = 16u; }
+    if (tcp_cap == 0u) { tcp_cap = 1u; }
+    return ev->tcp_in_use >= tcp_cap;
+}
+
+/* F910: find the oldest active, unestablished PROTO slot that has not yet
+ * delivered any frame and has aged at least pre_hello_evict_grace_ms.
+ * Prefers slots with no pending outbound write; ties break by lowest index. */
+static authd_slot_t *find_pre_hello_victim(evloop_t *ev, uint64_t now_ms)
+{
+    if (ev->pre_hello_evict_grace_ms == 0u) {
+        return NULL;
+    }
+    const uint64_t grace = (uint64_t)ev->pre_hello_evict_grace_ms;
+    authd_slot_t *victim_idle = NULL;
+    authd_slot_t *victim_any = NULL;
+    for (size_t i = 0; i < ev->slot_cap; i++) {
+        authd_slot_t *cand = &ev->slots[i];
+        if (cand->kind != SLOT_KIND_PROTO || cand->state != SLOT_ACTIVE ||
+            cand->established || cand->frame_seen) {
+            continue;
+        }
+        if (now_ms < cand->opened_ms || now_ms - cand->opened_ms < grace) {
+            continue;
+        }
+        if (victim_any == NULL || cand->opened_ms < victim_any->opened_ms) {
+            victim_any = cand;
+        }
+        if (conn_io_pending(&cand->io) == 0u) {
+            if (victim_idle == NULL || cand->opened_ms < victim_idle->opened_ms) {
+                victim_idle = cand;
+            }
+        }
+    }
+    return (victim_idle != NULL) ? victim_idle : victim_any;
+}
+
 static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
 {
     for (unsigned taken = 0; taken < EVLOOP_ACCEPT_BURST; taken++) {   /* F306 */
@@ -453,6 +524,22 @@ static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
             return;
         }
         authd_slot_t *s = take_slot_for(ev, li);
+        if (s == NULL && kind == SLOT_KIND_PROTO && !listener_tcp_capped(ev, li) &&
+            take_slot(ev, SLOT_KIND_PROTO) == NULL) {
+            authd_slot_t *victim = find_pre_hello_victim(ev, now_ms);
+            if (victim != NULL) {
+                const size_t vidx = victim->index;
+                evloop_close_slot(ev, victim);
+                ev->evicted_pre_hello++;
+                if (!ev->evicted_pre_hello_logged || now_ms < ev->evicted_pre_hello_log_ms ||
+                    now_ms - ev->evicted_pre_hello_log_ms >= (uint64_t)EVLOOP_REFUSE_LOG_MS) {
+                    ev->evicted_pre_hello_logged = 1;
+                    ev->evicted_pre_hello_log_ms = now_ms;
+                    authd_log_slot(AUTHD_LOG_WARN, "evicted-pre-hello", vidx);
+                }
+                s = take_slot_for(ev, li);
+            }
+        }
         if (s == NULL) {
             /* The PROTOCOL pool is full (a local peer was not accepted at
              * all: F282, above). Refusing is the correct behaviour for a
@@ -473,10 +560,14 @@ static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
                                  : (ev->listen_ws[li] ? CONN_IO_MODE_WS : CONN_IO_MODE_FRAME));
         conn_io_set_proxy(&s->io, ev->listen_proxy[li]);
         s->fd = cfd;
+        if (++ev->next_slot_gen == 0u) { ev->next_slot_gen = 1u; }
+        s->gen = ev->next_slot_gen;
         ev->last_accept_li = li;   /* F307 */
         s->addr_settled = 0;
         s->addr_admitted = 0;
         s->from_tcp = (kind == SLOT_KIND_PROTO && !ev->listen_ws[li]) ? 1 : 0;
+        s->frame_seen = 0;
+        s->hs_deadline_ms = 0u;
         s->kind = kind;
         s->state = SLOT_ACTIVE;
         s->opened_ms = now_ms;
@@ -492,9 +583,20 @@ static void accept_ready(evloop_t *ev, size_t li, uint64_t now_ms)
             ev->local_accepted++;
             authd_log_slot(AUTHD_LOG_INFO, "local-accepted", s->index);
         } else {
-            s->deadline_ms = (ev->handshake_timeout_ms > 0u)
-                                 ? now_ms + (uint64_t)ev->handshake_timeout_ms
-                                 : 0u;
+            if (ev->handshake_timeout_ms > 0u) {
+                s->hs_deadline_ms = now_ms + (uint64_t)ev->handshake_timeout_ms;
+                if (ev->pre_hello_timeout_ms > 0u) {
+                    const uint32_t ph = (ev->pre_hello_timeout_ms < ev->handshake_timeout_ms)
+                                            ? ev->pre_hello_timeout_ms
+                                            : ev->handshake_timeout_ms;
+                    s->deadline_ms = now_ms + (uint64_t)ph;
+                } else {
+                    s->deadline_ms = s->hs_deadline_ms;
+                }
+            } else {
+                s->deadline_ms = 0u;
+                s->hs_deadline_ms = 0u;
+            }
             if (s->from_tcp) { ev->tcp_in_use++; }
             ev->in_use++;
             ev->accepted++;
@@ -531,6 +633,13 @@ static void serve_buffered(evloop_t *ev, authd_slot_t *s, uint64_t now_ms)
         if (!have) {
             break;
         }
+        if (s->kind == SLOT_KIND_PROTO && !s->frame_seen) {
+            s->frame_seen = 1;
+            if (!s->established && s->hs_deadline_ms != 0u) {
+                s->deadline_ms = s->hs_deadline_ms;
+                s->hs_deadline_ms = 0u;
+            }
+        }
         const ev_action_t act = (s->kind == SLOT_KIND_LOCAL)
                                     ? ev->on_line(ev->user, s, payload, len)
                                     : ev->on_frame(ev->user, s, payload, len);
@@ -547,6 +656,7 @@ static void serve_buffered(evloop_t *ev, authd_slot_t *s, uint64_t now_ms)
          * idle_timeout_ms per frame. */
         if (s->kind == SLOT_KIND_LOCAL || s->established) {
             s->deadline_ms = (ev->idle_timeout_ms > 0u) ? now_ms + (uint64_t)ev->idle_timeout_ms : 0u;
+            s->hs_deadline_ms = 0u;
         }
         if (act == EV_ACTION_CLOSE) {
             s->state = SLOT_DRAINING;
@@ -787,6 +897,7 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
      * pollfd came from, so a bug here cannot silently stop serving one of
      * them -- the mixed-kind test exists for exactly this. */
     static authd_slot_t *slot_ref[AUTHD_SLOTS_POLL_MAX];
+    static uint64_t slot_gen_ref[AUTHD_SLOTS_POLL_MAX];
     size_t nspfd = 0;
 
     for (int pool = 0; pool < 2; pool++) {
@@ -820,6 +931,7 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
             all[npfd + nspfd].fd = s->fd;
             all[npfd + nspfd].events = events;
             all[npfd + nspfd].revents = 0;
+            slot_gen_ref[nspfd] = s->gen;
             slot_ref[nspfd] = s;
             nspfd++;
             taken++;
@@ -887,7 +999,7 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
 
     for (size_t i = 0; i < nspfd; i++) {
         authd_slot_t *s = slot_ref[i];
-        if (s->state == SLOT_FREE) {
+        if (s->state == SLOT_FREE || s->gen != slot_gen_ref[i]) {
             continue;
         }
         const short re = all[npfd + i].revents;
@@ -968,6 +1080,9 @@ int evloop_run_once(evloop_t *ev, int poll_timeout_ms, uint64_t now_ms)
                 continue;
             }
             s->deadline_ms += deaf_ms;
+            if (s->hs_deadline_ms != 0u) {
+                s->hs_deadline_ms += deaf_ms;
+            }
         }
     }
 

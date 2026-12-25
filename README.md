@@ -50,7 +50,7 @@ Mutual authentication and an encrypted session protocol in C11: **ML-DSA-65**
 - **Verified continuously.** Every push runs debug, ASan, and UBSan suites on
   Linux and macOS, GCC and Clang Release hardening builds, WebAssembly + headless Chromium
   end-to-end tests, 12 libFuzzer smoke targets, secret scanning, and two full
-  Ubuntu systemd runbook rehearsals; nightly runs 1056 must-kill mutations,
+  Ubuntu systemd runbook rehearsals; nightly runs 1064 must-kill mutations,
   600 s libFuzzer campaigns on all 12 targets, and ProVerif proofs with
   negative controls. See [How this is verified](#how-this-is-verified) and
   [What this protects against](#what-this-protects-against-and-what-it-does-not).
@@ -333,7 +333,7 @@ turn the badge red when broken — the four controls and what each one
 produced are in [docs/decisions.md](docs/decisions.md) under *V3-3*.
 
 The **Nightly** badge is [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml):
-at 03:17 UTC every day, and on demand, **all 1056** must-kill mutations in
+at 03:17 UTC every day, and on demand, **all 1064** must-kill mutations in
 [`tools/mutations/`](tools/mutations/) run as one campaign per step against a
 fresh Linux ASan tree — gated by a job that first checks every campaign's
 anchor still matches its source exactly once, because a rotted anchor aborts
@@ -834,7 +834,7 @@ enforced by CI rather than by anyone remembering them:
 | Workflow | When | What it runs |
 |---|---|---|
 | [`ci.yml`](.github/workflows/ci.yml) | every push and PR | the whole test suite in debug/ASan/UBSan on Linux and macOS, a gcc build, fuzz smoke (60 s on each of twelve targets) and the repository secret scan, a real login through Caddy in Docker, and **the deployment runbook rehearsed top to bottom** on two fresh Ubuntu hosts with systemd (`rehearse`: every command block of `deploy/RUNBOOK.md` as written, a browser enrolling, logging in and recovering through Caddy to the daemon, a crash-and-restore drill) — ~6 min |
-| [`nightly.yml`](.github/workflows/nightly.yml) | 03:17 UTC, or on demand | all 189 committed campaigns against fresh ASan trees — 188 on Linux, and v35 on macOS because its mutations live in macOS-only code (28 balanced Linux shards) — behind a mutation-anchors gate, plus 600 s on each of twelve fuzz targets with crash artifacts kept |
+| [`nightly.yml`](.github/workflows/nightly.yml) | 03:17 UTC, or on demand | all 190 committed campaigns against fresh ASan trees — 189 on Linux, and v35 on macOS because its mutations live in macOS-only code (28 balanced Linux shards) — behind a mutation-anchors gate, plus 600 s on each of twelve fuzz targets with crash artifacts kept |
 | [`bench.yml`](.github/workflows/bench.yml) | on demand only | Release build, proof that an optimized backend is linked, and the benchmarks — numbers, so never in a gate |
 
 Every one of these gates has been shown to go **red** for the right reason by
@@ -858,7 +858,7 @@ inactivity still shows its last green run — check the date, not the colour.
 | `docs/` | The specification and the decision log; `library.md`, the guide to using the protocol library in a program of your own |
 | `cmake/` | Pinned dependency definitions |
 | `deploy/` | What a deployment needs and nothing else: the systemd unit, a commented example config, `fetch-deps.sh` for an offline dependency cache, and `RUNBOOK.md` — the numbered checklist from an empty VPS to a first login |
-| `tools/` | The verification gates themselves — `run_mutations_v2.sh` plus the 1056 committed mutations in `tools/mutations/`, and the checkers that must pass before a result is believed: `check_build_current.sh` (the binaries match the sources), `check_sanitizer_link.sh` (the instrumentation is really linked), `check_backend_symbols.sh` (one optimized backend is linked, no portable-C), and under `tools/audit/` the gates that check the documents against the code: `check_spec_constants.sh`, `check_spec_vocabularies.py`, `check_mutation_anchors.py` and `check_hardening.sh`. Not part of the build |
+| `tools/` | The verification gates themselves — `run_mutations_v2.sh` plus the 1064 committed mutations in `tools/mutations/`, and the checkers that must pass before a result is believed: `check_build_current.sh` (the binaries match the sources), `check_sanitizer_link.sh` (the instrumentation is really linked), `check_backend_symbols.sh` (one optimized backend is linked, no portable-C), and under `tools/audit/` the gates that check the documents against the code: `check_spec_constants.sh`, `check_spec_vocabularies.py`, `check_mutation_anchors.py` and `check_hardening.sh`. Not part of the build |
 
 ## License
 

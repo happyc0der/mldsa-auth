@@ -103,7 +103,7 @@ clang ships no libFuzzer runtime, hence Homebrew LLVM.
 
 ## Mutation campaigns
 
-1056 committed mutations in 189 campaigns, each a defect the tests must catch
+1064 committed mutations in 190 campaigns, each a defect the tests must catch
 **by name**. One campaign, on an ASan tree -- v72's two mutations take about
 twenty minutes; a larger one, such as v56's twenty, takes hours:
 
@@ -122,7 +122,7 @@ off Linux they read `SURVIVED(EXPECTED off Linux)` instead. Before editing sourc
 check that every campaign still applies:
 
 ```bash
-python3 tools/audit/check_mutation_anchors.py .                       # ALL ANCHORS OK (1113 anchors checked; 1056 mutations across 189 campaigns)
+python3 tools/audit/check_mutation_anchors.py .                       # ALL ANCHORS OK (1121 anchors checked; 1064 mutations across 190 campaigns)
 ```
 
 ## The formal model

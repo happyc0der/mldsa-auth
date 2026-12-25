@@ -131,6 +131,91 @@ static int warn_may_say(int *seen, uint64_t *last_ms, uint64_t now_ms)
     return 0;
 }
 
+void authd_conn_init_login_limiter(authd_app_t *app)
+{
+    if (app == NULL) {
+        return;
+    }
+    memset(app->handle_logins, 0, sizeof app->handle_logins);
+    crypto_shorthash_keygen(app->login_hash_key);
+    app->login_hash_ready = 1;
+}
+
+/* F911: 4-way set-associative post-verify per-handle login rate limiter.
+ * Returns 1 if the login is allowed, 0 if the handle exceeded its limit for
+ * the current 60 s window. Evicts the lowest-count (tie-break oldest) way
+ * when a set is full so abusive high-count handles stay capped. */
+static int login_rate_allow(authd_app_t *app, const uint8_t *handle, size_t handle_len)
+{
+    if (app->max_logins_per_handle_per_min == 0u || handle == NULL || handle_len == 0u) {
+        return 1;
+    }
+    if (!app->login_hash_ready) {
+        authd_conn_init_login_limiter(app);
+    }
+    uint8_t tag[crypto_shorthash_BYTES];
+    crypto_shorthash(tag, handle, handle_len, app->login_hash_key);
+    uint64_t set_hash = 0u;
+    for (size_t i = 0; i < sizeof tag; i++) {
+        set_hash = (set_hash << 8) | (uint64_t)tag[i];
+    }
+    const size_t base = (size_t)(set_hash % (uint64_t)AUTHD_HANDLE_LOGIN_SETS) *
+                        (size_t)AUTHD_HANDLE_LOGIN_WAYS;
+    size_t match = (size_t)AUTHD_HANDLE_LOGIN_WAYS;
+    size_t free_way = (size_t)AUTHD_HANDLE_LOGIN_WAYS;
+    size_t min_way = 0u;
+    for (size_t w = 0; w < (size_t)AUTHD_HANDLE_LOGIN_WAYS; w++) {
+        authd_handle_login_t *hl = &app->handle_logins[base + w];
+        if (!hl->used) {
+            if (free_way == (size_t)AUTHD_HANDLE_LOGIN_WAYS) {
+                free_way = w;
+            }
+            continue;
+        }
+        if (memcmp(hl->tag, tag, sizeof hl->tag) == 0) {
+            match = w;
+            break;
+        }
+        const int expired = (app->now_ms < hl->window_start_ms ||
+                             app->now_ms - hl->window_start_ms >= (uint64_t)AUTHD_HANDLE_LOGIN_WINDOW_MS);
+        if (expired && free_way == (size_t)AUTHD_HANDLE_LOGIN_WAYS) {
+            free_way = w;
+        }
+        authd_handle_login_t *mw = &app->handle_logins[base + min_way];
+        if (!mw->used || hl->count < mw->count ||
+            (hl->count == mw->count && hl->window_start_ms < mw->window_start_ms)) {
+            min_way = w;
+        }
+    }
+    authd_handle_login_t *entry = NULL;
+    if (match != (size_t)AUTHD_HANDLE_LOGIN_WAYS) {
+        entry = &app->handle_logins[base + match];
+        const int expired = (app->now_ms < entry->window_start_ms ||
+                             app->now_ms - entry->window_start_ms >= (uint64_t)AUTHD_HANDLE_LOGIN_WINDOW_MS);
+        if (expired) {
+            entry->window_start_ms = app->now_ms;
+            entry->count = 0u;
+        }
+    } else if (free_way != (size_t)AUTHD_HANDLE_LOGIN_WAYS) {
+        entry = &app->handle_logins[base + free_way];
+        memcpy(entry->tag, tag, sizeof entry->tag);
+        entry->window_start_ms = app->now_ms;
+        entry->count = 0u;
+        entry->used = 1u;
+    } else {
+        entry = &app->handle_logins[base + min_way];
+        memcpy(entry->tag, tag, sizeof entry->tag);
+        entry->window_start_ms = app->now_ms;
+        entry->count = 0u;
+        entry->used = 1u;
+    }
+    if (entry->count >= app->max_logins_per_handle_per_min) {
+        return 0;
+    }
+    entry->count++;
+    return 1;
+}
+
 ev_action_t authd_conn_on_addr(void *user, authd_slot_t *slot)
 {
     authd_app_t *app = (authd_app_t *)user;
@@ -595,6 +680,19 @@ static ev_action_t on_client_auth(authd_app_t *app, authd_slot_t *slot, authd_co
             app->handshakes_failed++;
             return EV_ACTION_CLOSE;
         }
+    }
+
+    /* F911: post-verify per-handle login rate limit. Enforced after ClientAuth
+     * verifies and the active key is re-checked, so unauthenticated probes
+     * cannot consume a victim handle's budget. Emits sealed ERROR(0x04) without
+     * issuing a login code, incrementing logins_issued, or refunding. */
+    if (!login_rate_allow(app, c->handle, c->handle_len)) {
+        app->logins_rate_limited++;
+        app->handshakes_failed++;
+        if (warn_may_say(&app->log_login_rl_seen, &app->log_login_rl_ms, app->now_ms)) {
+            authd_log_slot_id(AUTHD_LOG_WARN, "login-rate-limited", slot->index, c->handle, c->handle_len);
+        }
+        return close_with_error(slot, c, AUTHMSG_ERR_RATE_LIMITED);
     }
 
     if (issue_login_code(app, slot, c) != 0) {

@@ -47,6 +47,19 @@
 #define AUTHD_LOGIN_CODE_TTL_S 60u
 /* B-07 / F913: interval throttle for high-rate network WARN events. */
 #define AUTHD_CONN_WARN_LOG_MS 1000u
+/* F911: post-verify per-handle login rate limiter (4-way set-associative,
+ * 1024 entries, 60 s fixed window). */
+#define AUTHD_HANDLE_LOGIN_SETS       256u
+#define AUTHD_HANDLE_LOGIN_WAYS         4u
+#define AUTHD_HANDLE_LOGIN_SLOTS     (AUTHD_HANDLE_LOGIN_SETS * AUTHD_HANDLE_LOGIN_WAYS)
+#define AUTHD_HANDLE_LOGIN_WINDOW_MS 60000u
+
+typedef struct {
+    uint8_t  tag[8];         /* SipHash-2-4 tag of handle under login_hash_key */
+    uint64_t window_start_ms;
+    uint32_t count;
+    uint8_t  used;
+} authd_handle_login_t;
 
 typedef enum {
     CONN_STAGE_FREE = 0,
@@ -135,6 +148,10 @@ typedef struct {
     uint32_t pad_bucket;
     uint32_t rotation_due_age_s;   /* 0 = never hint; spec defines no cadence */
     uint32_t max_rotations_per_day;/* 0 = unlimited; bounded +4 headroom for --key-leaked (F644) */
+    uint32_t max_logins_per_handle_per_min; /* 0 = disabled (F911) */
+    uint8_t  login_hash_key[16];            /* crypto_shorthash_KEYBYTES */
+    int      login_hash_ready;
+    authd_handle_login_t handle_logins[AUTHD_HANDLE_LOGIN_SLOTS];
     uint64_t pin_floor_ns;         /* <= AUTHD_PIN_FLOOR_NS keeps the 10 us floor (F288) */
     uint32_t code_ttl_s;
 
@@ -189,6 +206,7 @@ typedef struct {
 
     /* counters for tests (selected totals logged on shutdown in authd_main.c) */
     uint64_t logins_issued;
+    uint64_t logins_rate_limited;  /* post-verify per-handle login limiter refusals (F911) */
     uint64_t rotations;
     uint64_t recoveries_issued;
     uint64_t recoveries_used;
@@ -219,6 +237,8 @@ typedef struct {
     uint64_t log_table_ms;
     int      log_ledger_seen;
     uint64_t log_ledger_ms;
+    int      log_login_rl_seen;
+    uint64_t log_login_rl_ms;
 } authd_app_t;
 
 /* THE PIN'S TIME FLOOR (V4-67, audit F135, spec 7.3). Resolving the pin is a
@@ -260,6 +280,11 @@ uint64_t authd_app_clock(void *ctx);
 /* Binds a slot to its connection record and resets it to AWAIT_CH. Called for
  * a freshly accepted slot; safe to call on a slot already bound. */
 void authd_conn_bind(authd_app_t *app, authd_slot_t *slot);
+
+/* Initializes (or resets) the post-verify per-handle login rate limiter's
+ * table and SipHash-2-4 key (F911). Also called lazily on first use when
+ * max_logins_per_handle_per_min > 0. */
+void authd_conn_init_login_limiter(authd_app_t *app);
 
 /* The event-loop callbacks. */
 ev_action_t authd_conn_on_frame(void *user, authd_slot_t *slot, const uint8_t *payload, size_t len);

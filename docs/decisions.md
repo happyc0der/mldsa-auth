@@ -25587,3 +25587,42 @@ stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
    bringing the suite to 1,056 mutations across 189 campaigns (188 Linux +
    `v35`), reduced open register findings from 14 to 11, and updated spec
    v1.141 (errata 209–211).
+
+## V4-399: Pre-ClientHello timeout and eviction, decoupled replay ledger, per-handle login limit (`F910`, `F911`), campaign `v220`
+
+1. **`F910` (`apps/authd/evloop.{h,c}`, `apps/authd/authd_config.{h,c}`,
+   `apps/authd/authd_main.c`, `tests/test_authd_evloop.c`,
+   `tests/test_authd_cli.c`, `tests/fuzz/fuzz_authd_config.c`):** added
+   `pre_hello_timeout_ms` (default `3000`, `0` or `100..600000`, explicit
+   `<= handshake_timeout_ms`; implicit default clamps to `handshake_timeout_ms`
+   when `< 3000`) and `pre_hello_evict_grace_ms` (default `1500`, `0` or
+   `100..600000`). Added `evloop_set_pre_hello_timeout()` and
+   `evloop_set_pre_hello_evict()` without changing `evloop_init()`'s
+   signature. `serve_buffered()` sets `frame_seen = 1` on first `on_frame`
+   dispatch (regardless of `slot->user`) and promotes `deadline_ms` to
+   `hs_deadline_ms` (shifted by `deaf_ms`). When the protocol pool is full
+   (never on `tcp_cap` refusal or local pool), the oldest
+   `SLOT_ACTIVE && !established && !frame_seen` slot aged `>= grace_ms`
+   (preferring `conn_io_pending == 0`) is closed with throttled WARN
+   `evicted-pre-hello`. Volumetric distributed IPv4/multi-`/48` floods remain
+   the reverse-proxy / L4 firewall layer's responsibility.
+2. **`F911` (`apps/authd/authd_config.{h,c}`, `apps/authd/authd_conn.{h,c}`,
+   `apps/authd/client_core.c`, `apps/authd/authd_main.c`,
+   `tests/test_authd_conn.c`, `tests/test_client_core.c`,
+   `tests/test_authd_cli.c`):** added `replay_ledger_slots` (default `0` ->
+   `max(min(max_slots, 2048), 1024)` capped at `2048`; explicit nonzero
+   `min(max_slots, 2048)..2048`) via `authd_config_effective_ledger_cap()`,
+   and `max_logins_per_handle_per_min` (default `60`, `0..10000`, `0` =
+   disabled) enforced in a 4-way set-associative `256 x 4` (`1024`-entry)
+   SipHash-2-4 table over a `60000` ms fixed window strictly after
+   `ClientAuth` verifies and the active key is re-checked, and before
+   `issue_login_code()`/`logins_issued++`/`ratelimit_refund_for()`. Exceeding
+   emits throttled WARN `login-rate-limited` and sealed `ERROR(0x04)`.
+   `client_core.c` treats `ERROR(0x04)` in `LOGIN_CODE`'s place as
+   `CC_ERR_UNANSWERED` (`"login rate-limited"`) while preserving `v169:CU1`
+   and `v169:CU2` anchors verbatim. Replay ledger capacity >`2048` remains out
+   of scope for v4 (constant-time scan ceiling).
+3. **Campaign `v220` (`PH1–PH4`, `HL1–HL3`, `RL3`):** added 8 must-kill C
+   mutations bringing the suite to 1,064 mutations across 190 campaigns (189
+   Linux + `v35`), reduced open register findings from 11 to 9, and updated
+   spec v1.142 (errata 212–213).

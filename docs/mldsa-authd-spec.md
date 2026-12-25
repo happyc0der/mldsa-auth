@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.141, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397/V4-398)
+# mldsa-authd — deployment specification (v1.142, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397/V4-398/V4-399)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -374,15 +374,18 @@ parties hold.
 
 `ERROR` body: `version (1) || code (1)`. Codes are coarse by design — a remote
 peer learns that it failed, not why: `0x01` malformed, `0x02` not permitted in
-this state, `0x03` rejected, `0x05` internal. `BYE` has an empty body.
+this state, `0x03` rejected, `0x04` rate limited, `0x05` internal. `BYE` has an
+empty body.
 
-**`0x04` is reserved and cannot currently be emitted.** It was defined for a
-refused connection, and every `ERROR` is a **sealed record** — a connection
-refused for its address or its rate has no session, and never will. §7.2 says
-what such a refusal actually looks like. The code point is kept rather than
-reused so that a future transport which can carry a pre-session error has one
-waiting, and so that an implementation reading an old capture is not surprised
-by it. A peer that receives any unrecognised code MUST treat it as `0x03`.
+**`0x04` is emitted only post-session.** Pre-session refusals (address or
+rate limit) have no session and remain HTTP 429/503 or a closed connection
+(§7.2). Once `ClientAuth` has verified and the active key has been re-checked,
+the daemon enforces `max_logins_per_handle_per_min` and answers an exceeded
+handle with sealed `ERROR(0x04)` without issuing a login code or refunding the
+admission token (F911). Clients treat `0x04` in `LOGIN_CODE`'s place as
+unanswered (`CC_ERR_UNANSWERED`, `"login rate-limited"`), not key rejection,
+so dual-key probing does not misclassify a rate limit. A peer that receives
+any unrecognised code MUST treat it as `0x03`.
 
 ## 7. Connection binding
 
@@ -477,6 +480,21 @@ The two HTTP responses are possible only because the connection is still HTTP
 at that point: the refusal is decided when the preamble completes, which is
 before the WebSocket upgrade is answered and long before any signature is
 spent (Req 12, §7.3).
+
+**Silent pre-`ClientHello` connections** (erratum 212, F910). A protocol slot
+that completes acceptance without sending its first frame is bounded by
+`pre_hello_timeout_ms` (default `3000` ms; `0` disables; explicit value must be
+`<= handshake_timeout_ms`, and an omitted default clamps to
+`handshake_timeout_ms` when `< 3000`). When the first frame is dispatched
+(`frame_seen = 1`), an unestablished slot promotes its deadline to the full
+`hs_deadline_ms` (shifted alongside `deadline_ms` by handler-blockage time) and
+clears `hs_deadline_ms`. If the protocol pool is full (never on the loopback
+`tcp_cap` limit or the local pool) and `pre_hello_evict_grace_ms > 0` (default
+`1500` ms), accepting a new connection evicts the oldest `SLOT_ACTIVE`,
+unestablished, `!frame_seen` slot aged at least `pre_hello_evict_grace_ms`
+(preferring slots with no queued outbound write), logs a throttled WARN
+`evicted-pre-hello`, and guards slot reuse with a monotonic generation counter
+so stale `poll()` events from the evicted slot cannot affect its replacement.
 
 ### 7.3 Uniform responder flow
 
@@ -1745,7 +1763,7 @@ clock-unreadable
 sighup-ignored
 listening-loopback listening-unix listening-site listening-admin
 accepted local-accepted listener-peer-rejected
-accept-refused-no-slot accept-failed
+accept-refused-no-slot accept-failed evicted-pre-hello
 closed-deadline closed-protocol
 ```
 
@@ -1762,7 +1780,7 @@ client-hello client-hello-malformed client-hello-rejected
 responder-init-failed decoy-unavailable server-hello-failed
 client-auth-failed client-auth-key-changed store-read-failed
 authenticated-without-identity
-login-code-issued login-code-failed
+login-code-issued login-code-failed login-rate-limited
 record-refused record-rejected bye
 ```
 
@@ -2114,7 +2132,7 @@ The binary is built Release with `-fPIE -pie -Wl,-z,relro -Wl,-z,now
 |---|---|---|
 | Handshakes per second per vCPU | ~2000 (Release) | spec-v2 §5.1 measurements |
 | Pending-ledger capacity | ≤ **2048** | V4-12, measured: at 2048 the ledger is **24 % of a handshake** on both arm64 (137 µs of 574) and x86_64 (249 µs of 1,030). The fraction is the portable figure; the microseconds are not. V4-2 S2 estimated 79.6 µs and was wrong twice over — see §20 erratum 30 |
-| Sustained handshake rate | capacity ÷ TTL | consumed entries are reclaimed only at expiry; 205/s at 2048 with the default 10 s timeout |
+| Sustained handshake rate | capacity ÷ TTL | consumed entries are reclaimed only at expiry; 102.4/s at the 1024 default floor (`max_slots = 256`), 205/s at 2048 with the default 10 s timeout |
 | RSS per in-flight handshake | ~95 KiB | V4-2 S1: 9.5 KiB × ~10 secure blocks |
 | `AUTHD_MAX_RECORD` | 12313 B | §6.1 |
 | `AUTHD_MAX_CONTENT` | 9216 B | §6.1 |
@@ -2135,8 +2153,14 @@ The binary is built Release with `-fPIE -pie -Wl,-z,relro -Wl,-z,now
 | Addresses the limiter tracks | sized at start (errata 138, 143, 145): `max_slots` + the larger of 1.25 × H and H + `rate_global_per_sec`, where H is the sum, for k from 1 to `rate_burst`, of `rate_global_per_sec` × T / k, rounded up once (errata 148, 150: an address that spent k tokens is tracked k times as long) and T is the time one token takes to come back, in seconds (60 / `rate_per_min` when that divides the minute evenly, otherwise up to one refill step longer: erratum 147); at least 1024 and at most 16384; 2454 at the defaults; logged as `limiter-table count=` | §7.2 |
 | The pin's time floor | 10 µs from the start of the lookup by default (`pin_floor_us`, 10..1000 µs; erratum 205) | §7.3 |
 | Rotations per handle per 24 h | `max_rotations_per_day`, default 16 (range 0..1000; `0` disables; bounded +4 headroom for `drop_tokens`; erratum 206) | §6.3, §10.2 |
+| Pre-`ClientHello` timeout | `pre_hello_timeout_ms`, default 3000 ms (`0` disables, else 100..600000 ms; explicit `<= handshake_timeout_ms`; erratum 212) | §7.2 |
+| Pre-`ClientHello` eviction grace | `pre_hello_evict_grace_ms`, default 1500 ms (`0` disables, else 100..600000 ms; erratum 212) | §7.2 |
+| Replay-ledger capacity | `replay_ledger_slots`, default `0` (`max(min(max_slots, 2048), 1024)`, capped at 2048; explicit `min(max_slots, 2048)..2048`; erratum 213) | §7.3, §17 |
+| Post-verify logins per handle per minute | `max_logins_per_handle_per_min`, default 60 (`0` disables, else 1..10000; erratum 213) | §6.5, §7.3 |
 
 `rotation_due_age_s`, `max_rotations_per_day`, `pin_floor_us`,
+`pre_hello_timeout_ms`, `pre_hello_evict_grace_ms`, `replay_ledger_slots`,
+`max_logins_per_handle_per_min`,
 `max_conns_per_addr`, `rate_per_min` and `rate_burst`, and
 `rate_global_per_sec` are **operator policy with a documented default**, not
 protocol constants: this document fixes no rate limit, and a deployment that
@@ -2158,8 +2182,10 @@ which no configuration key changes.
 - Recovery ultimately rests on the site's own identity proofing.
 - The daemon is single-threaded; capacity is one core's worth (§17 says how
   much that is, and it is ~100× a single site's need).
-- **`ERROR 0x04` cannot be emitted** (§6.5): every `ERROR` is a sealed record
-  and a pre-session refusal has no session. The code point is reserved.
+- **`ERROR 0x04` is post-session only** (§6.5, erratum 213): every `ERROR` is a
+  sealed record, so pre-session refusals (address or rate limit) remain HTTP
+  429/503 or a closed connection (§7.2). `0x04` is emitted post-verify when
+  `max_logins_per_handle_per_min` is exceeded (F911).
 - **The daemon does not publish the audit head MAC itself** (§9.2). Since
   V4-102 the install ships `mldsa-authd-audit.timer`, which runs
   `authd_admin audit-verify` hourly with the daemon's credential and puts the
@@ -2172,26 +2198,23 @@ which no configuration key changes.
   refused until it refills. Nothing that runs before `ClientAuth` can tell the
   prober from the neighbours; `rate_per_min` and `rate_burst` are the operator's
   lever, and the daemon-wide bucket bounds the cost either way. Finding **F81**.
-- **A flood from many addresses is bounded, not stopped** (erratum 196).
-  The per-address bucket and the per-address connection cap never bind on a
-  sender that uses each address once — every `/64` of one IPv6 `/48` is
-  another address — so what meets it is the daemon-wide bucket and the
-  connection slots. At the defaults (50 admissions a second, 256 slots, a
-  10 s handshake timeout) connections that upgrade and then say nothing hold
-  every slot from about 26 admissions a second, and honest logins are closed
-  without a reply or answered 429 for as long as it lasts. No signature is
-  spent on it. A larger `max_slots` moves the limit to the daemon-wide bucket
-  and does not remove it; what removes it is in front of the daemon, at the
-  proxy or the network. Finding **F910**, open.
-- **One enrolled device can refuse everyone else's logins** (erratum 196).
-  A login that completes gets back the token it paid (the refund above), so
-  an enrolled device is outside the per-address rate, and each completed
-  handshake stays in the replay ledger until its deadline. A device that
-  logs in as fast as it can fills the ledger (`max_slots` entries, 256 by
-  default, within the 10 s timeout); every other `ClientHello` is then closed
-  with `server-hello-failed … detail=ledger-full` until entries expire. Each
-  login is logged under the device's handle, and revoking the device ends
-  it. Finding **F911**, open.
+- **A flood from many addresses is bounded, not stopped** (errata 196, 202,
+  212). The per-address bucket and the per-address connection cap never bind on
+  a sender that uses each address once, and IPv6 `/48` rotation shares a
+  secondary aggregate bucket. Silent pre-`ClientHello` connections are now
+  closed after `pre_hello_timeout_ms` (default 3 s) and the oldest stale silent
+  slot past `pre_hello_evict_grace_ms` (default 1.5 s) is evicted when the pool
+  is full (no signature is spent on it). Volumetric distributed IPv4 and
+  multi-`/48` floods remain the reverse-proxy / L4 firewall layer's
+  responsibility. Finding **F910**, closed in V4-399.
+- **One enrolled device's replay-ledger pressure is bounded** (errata 196, 202,
+  213). Refunds are capped per handle (`ratelimit_refund_for`, 32 per 10 s),
+  the replay ledger defaults to at least `1024` slots (configurable up to
+  `2048` via `replay_ledger_slots`), and post-verify logins are capped per
+  handle via `max_logins_per_handle_per_min` (default 60/min, sealed
+  `ERROR(0x04)` without refund). Replay-ledger capacity above `2048` remains
+  out of scope for v4 (constant-time full-scan ceiling). Finding **F911**,
+  closed in V4-399.
 - **Only the first of §7.2's two mechanisms for obtaining a client address is
   implemented.** A deployment behind a proxy that cannot speak PROXY v2 has no
   supported configuration today.
@@ -3210,3 +3233,10 @@ From the defensive review of the reference site:
 | 209 | 12, 13 | Added `authd_client rewrap --handle H --in OLD.ek --out NEW.ek (--old-passphrase-file A \| --old-passphrase-prompt) (--new-passphrase-file B \| --new-passphrase-prompt)`. Inspects header version before and after `keyfile_open_kept` and refuses `version != KEYFILE_VERSION` (`KEYFILE_VERSION_ROOT` v2 server envelopes directed to `authd_admin rewrap`). Applies `keygen`'s passphrase policy and CRLF refusal (`F465`) to the new passphrase, publishes a fresh v1 envelope via `O_EXCL` + `link()` at device/operator KDF parameters (`3` / `256 MiB`), and zeroizes all buffers on every path | Gives device operators a safe passphrase-change command without weakening server root-key handling or writing device keys at server KDF parameters (F900) |
 | 210 | 14 | Extended `keyboard_walk()` with UTF-8 codepoint rows for Russian ЙЦУКЕН (plus Cyrillic uppercase and `Ё`/`ё` folding), French AZERTY, and German QWERTZ (plus `Ä`/`Ö`/`Ü` folding) while keeping `C_OTHER` pool and `pp_explain` strings unchanged. Disclosed in `web/pages/enroll.html`, `authd_client` usage, and §14 that the common-word dictionary covers English/ASCII words only | Closes multi-layout keyboard walks (including the Russian top-row test previously passing at ~79 bits) without penalizing unrelated non-ASCII passphrases, and clearly states the dictionary scope (F901) |
 | 211 | 10.3, 14 | Reference site (`examples/site-node/server.mjs`) adds a bounded FIFO `recentRecoveries` map (max `10000`, `24 h` monotonic TTL), exposes `recentRecovery: { at, revokedAll } \| null` in `GET /api/me` (without any `token` field), adds authenticated same-origin `POST /api/recovery-ack`, and accepts strict optional boolean `revokeAll` (default `false`) in `POST /api/recover` forwarded as `revoke=all`/`none` to `RECOVERY-USE`. Account page displays `#recovery-notice` with `#recovery-ack` dismiss (cleared on logout, F265); recover page adds unchecked `#revokeAll` checkbox | Alerts a user's other active sessions after a recovery code is used and lets the user opt into revoking prior devices during recovery (F453) |
+
+### Revision v1.142 (V4-399)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 212 | 7.2, 15, 17 | Added `pre_hello_timeout_ms` (default `3000`, `0` or `100..600000`, explicit `<= handshake_timeout_ms`; implicit default clamps to `handshake_timeout_ms` when `< 3000`) and `pre_hello_evict_grace_ms` (default `1500`, `0` or `100..600000`). On first `on_frame` dispatch (`frame_seen = 1`), unestablished slots promote `deadline_ms` to `hs_deadline_ms` (which shifts with `deaf_ms`). When the protocol pool is full (never on `tcp_cap` refusal or local pool), oldest `SLOT_ACTIVE && !established && !frame_seen` slot aged `>= pre_hello_evict_grace_ms` (preferring `conn_io_pending == 0`) is closed with throttled WARN `evicted-pre-hello` | Bounds silent pre-ClientHello slot holding and lets new arrivals evict stale silent slots without disrupting active handshakes (F910) |
+| 213 | 6.5, 15, 17 | Added `replay_ledger_slots` (default `0` -> `max(min(max_slots, 2048), 1024)` capped at `2048`; explicit nonzero `min(max_slots, 2048)..2048`) and `max_logins_per_handle_per_min` (default `60`, `0..10000`, `0` = disabled) enforced in a 4-way set-associative `256 x 4` (`1024`-entry) SipHash-2-4 table over a `60000` ms window strictly after `ClientAuth` verifies and the active key is re-checked, and before `issue_login_code()`/`logins_issued++`/`ratelimit_refund_for()`. Exceeding emits throttled WARN `login-rate-limited` and sealed `ERROR(0x04)`; `client_core.c` treats `0x04` in `LOGIN_CODE`'s place as `CC_ERR_UNANSWERED` (`"login rate-limited"`) | Decouples replay ledger capacity from `max_slots` and prevents a single enrolled handle from exhausting the replay ledger via refunded logins (F911) |

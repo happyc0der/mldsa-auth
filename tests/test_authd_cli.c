@@ -3655,6 +3655,116 @@ static void test_v398_client_rewrap(void)
           "v398 rewrap: v2 server envelope refused with authd_admin rewrap guidance (F900)");
 }
 
+/* V4-399 (F910, F911): config validation for pre_hello_timeout_ms,
+ * pre_hello_evict_grace_ms, replay_ledger_slots, and
+ * max_logins_per_handle_per_min, plus authd_config_effective_ledger_cap(). */
+static void test_v399_config(void)
+{
+    static const char BASE[] =
+        "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n";
+    authd_config_t cfg;
+    size_t line = 0;
+
+    /* Defaults. */
+    CHECK(authd_config_parse((const uint8_t *)BASE, strlen(BASE), &cfg, &line) == AUTHD_CFG_OK &&
+          cfg.pre_hello_timeout_ms == 3000u && cfg.pre_hello_evict_grace_ms == 1500u &&
+          cfg.replay_ledger_slots == 0u && cfg.max_logins_per_handle_per_min == 60u,
+          "v399 cfg: defaults match F910/F911 spec (3000, 1500, 0, 60)");
+    CHECK(authd_config_effective_ledger_cap(&cfg) == 1024u,
+          "v399 cfg: auto ledger cap at max_slots=256 is 1024 (F911)");
+
+    /* Explicit pre_hello_timeout_ms bounds and cross-check vs handshake_timeout_ms. */
+    {
+        const char *bad_lo =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "pre_hello_timeout_ms = 99\n";
+        const char *bad_hi =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "handshake_timeout_ms = 2000\npre_hello_timeout_ms = 2001\n";
+        const char *ok_zero =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "pre_hello_timeout_ms = 0\n";
+        const char *ok_clamp =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "handshake_timeout_ms = 600\n";
+        CHECK(authd_config_parse((const uint8_t *)bad_lo, strlen(bad_lo), &cfg, &line) == AUTHD_CFG_ERR_RANGE,
+              "v399 cfg: pre_hello_timeout_ms < 100 rejected (F910)");
+        CHECK(authd_config_parse((const uint8_t *)bad_hi, strlen(bad_hi), &cfg, &line) == AUTHD_CFG_ERR_RANGE,
+              "v399 cfg: explicit pre_hello_timeout_ms > handshake_timeout_ms rejected (F910)");
+        CHECK(authd_config_parse((const uint8_t *)ok_zero, strlen(ok_zero), &cfg, &line) == AUTHD_CFG_OK &&
+              cfg.pre_hello_timeout_ms == 0u,
+              "v399 cfg: pre_hello_timeout_ms = 0 disables pre-hello timeout (F910)");
+        CHECK(authd_config_parse((const uint8_t *)ok_clamp, strlen(ok_clamp), &cfg, &line) == AUTHD_CFG_OK &&
+              cfg.pre_hello_timeout_ms == 600u,
+              "v399 cfg: implicit pre_hello_timeout_ms clamps to handshake_timeout_ms < 3000 (F910)");
+    }
+
+    /* pre_hello_evict_grace_ms bounds. */
+    {
+        const char *bad_lo =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "pre_hello_evict_grace_ms = 50\n";
+        const char *ok_zero =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "pre_hello_evict_grace_ms = 0\n";
+        const char *ok_val =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "pre_hello_evict_grace_ms = 500\n";
+        CHECK(authd_config_parse((const uint8_t *)bad_lo, strlen(bad_lo), &cfg, &line) == AUTHD_CFG_ERR_RANGE &&
+              authd_config_parse((const uint8_t *)ok_zero, strlen(ok_zero), &cfg, &line) == AUTHD_CFG_OK &&
+              cfg.pre_hello_evict_grace_ms == 0u &&
+              authd_config_parse((const uint8_t *)ok_val, strlen(ok_val), &cfg, &line) == AUTHD_CFG_OK &&
+              cfg.pre_hello_evict_grace_ms == 500u,
+              "v399 cfg: pre_hello_evict_grace_ms validates 0 or 100..max (F910)");
+    }
+
+    /* replay_ledger_slots bounds and effective cap. */
+    {
+        const char *bad_hi =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "replay_ledger_slots = 2049\n";
+        const char *bad_lo =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "max_slots = 256\nreplay_ledger_slots = 255\n";
+        const char *ok_exp =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "max_slots = 256\nreplay_ledger_slots = 1536\n";
+        const char *ok_big =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "max_slots = 4096\n";
+        CHECK(authd_config_parse((const uint8_t *)bad_hi, strlen(bad_hi), &cfg, &line) == AUTHD_CFG_ERR_RANGE,
+              "v399 cfg: replay_ledger_slots > 2048 rejected (F911)");
+        CHECK(authd_config_parse((const uint8_t *)bad_lo, strlen(bad_lo), &cfg, &line) == AUTHD_CFG_ERR_RANGE,
+              "v399 cfg: replay_ledger_slots < min(max_slots, 2048) rejected (F911)");
+        CHECK(authd_config_parse((const uint8_t *)ok_exp, strlen(ok_exp), &cfg, &line) == AUTHD_CFG_OK &&
+              cfg.replay_ledger_slots == 1536u &&
+              authd_config_effective_ledger_cap(&cfg) == 1536u,
+              "v399 cfg: explicit replay_ledger_slots decouples ledger from max_slots (F911)");
+        CHECK(authd_config_parse((const uint8_t *)ok_big, strlen(ok_big), &cfg, &line) == AUTHD_CFG_OK &&
+              authd_config_effective_ledger_cap(&cfg) == 2048u,
+              "v399 cfg: auto ledger cap caps at 2048 for max_slots=4096 (F911)");
+    }
+
+    /* max_logins_per_handle_per_min bounds. */
+    {
+        const char *bad_hi =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "max_logins_per_handle_per_min = 10001\n";
+        const char *ok_zero =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "max_logins_per_handle_per_min = 0\n";
+        const char *ok_max =
+            "store_path = /s\nkey_path = /k\nkey_passphrase_file = /p\nserver_id = sid\nlisten_port = 9\n"
+            "max_logins_per_handle_per_min = 10000\n";
+        CHECK(authd_config_parse((const uint8_t *)bad_hi, strlen(bad_hi), &cfg, &line) == AUTHD_CFG_ERR_RANGE &&
+              authd_config_parse((const uint8_t *)ok_zero, strlen(ok_zero), &cfg, &line) == AUTHD_CFG_OK &&
+              cfg.max_logins_per_handle_per_min == 0u &&
+              authd_config_parse((const uint8_t *)ok_max, strlen(ok_max), &cfg, &line) == AUTHD_CFG_OK &&
+              cfg.max_logins_per_handle_per_min == 10000u,
+              "v399 cfg: max_logins_per_handle_per_min validates 0..10000 (F911)");
+    }
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -3698,6 +3808,7 @@ int main(void)
     test_v380_admin();
     test_v397_paging_cli();
     test_v398_client_rewrap();
+    test_v399_config();
 
     char cmd[512];
     (void)snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

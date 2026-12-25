@@ -711,7 +711,7 @@ if (ulimit -S -n 64) 2>/dev/null; then
     # descriptors got some back just as the client gave up, and whether the
     # admin socket "answered" was a race (seen on Linux once F224 made the
     # deadline punctual).
-    { cat "$TMP/su.conf"; echo "handshake_timeout_ms = 60000"; } > "$TMP/su-fc.conf"
+    { cat "$TMP/su.conf"; printf 'handshake_timeout_ms = 60000\npre_hello_timeout_ms = 0\npre_hello_evict_grace_ms = 0\n'; } > "$TMP/su-fc.conf"
     (ulimit -S -n 64; ulimit -H -n 64; exec "$DAEMON" --config "$TMP/su-fc.conf") > "$TMP/su-fc.log" 2>&1 &
     SUPID=$!
     i=0
@@ -4211,7 +4211,8 @@ with open(conf, "w") as f:
             f"key_passphrase_file = {tmp}/su/pass\nserver_id = authd\nlisten_port = {port}\n"
             f"site_socket = {tmp}/sw-s.sock\nadmin_socket = {tmp}/sw-a.sock\n"
             f"site_uids = {os.getuid()}\nadmin_uids = {os.getuid()}\n"
-            f"rate_per_min = 60\nrate_burst = 60\nmax_rotations_per_day = 64\n")
+            f"rate_per_min = 60\nrate_burst = 60\nmax_rotations_per_day = 64\n"
+            f"max_logins_per_handle_per_min = 200\n")
 dlog = open(tmp + "/sw.log", "w")
 dp = subprocess.Popen([daemon, "--config", conf], stdin=subprocess.DEVNULL, stdout=dlog, stderr=dlog)
 rc = 9

@@ -9,7 +9,11 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "handshake.h" /* HANDSHAKE_PENDING_EXT_MAX */
 #include "session.h"   /* SESSION_PAD_BUCKET_* for the bucket whitelist */
+
+_Static_assert(AUTHD_REPLAY_LEDGER_MAX == HANDSHAKE_PENDING_EXT_MAX,
+               "replay ledger ceiling must match HANDSHAKE_PENDING_EXT_MAX");
 
 /* Keys. Required ones must appear; the rest have documented defaults. */
 #define K_STORE      "store_path"
@@ -38,12 +42,17 @@
 #define K_LOG_IP     "log_client_ip"
 #define K_PIN_FLOOR_US "pin_floor_us"
 #define K_MAX_ROT_DAY  "max_rotations_per_day"
+#define K_PRE_HELLO_MS "pre_hello_timeout_ms"
+#define K_PRE_HELLO_EVICT_MS "pre_hello_evict_grace_ms"
+#define K_REPLAY_LEDGER "replay_ledger_slots"
+#define K_MAX_LOGINS_HANDLE "max_logins_per_handle_per_min"
 
 /* bit index per key, for duplicate and missing detection */
 enum { B_STORE, B_KEY, B_PASS, B_SERVER_ID, B_UNIX, B_PORT, B_SLOTS, B_HS_MS, B_IDLE_MS, B_BUCKET,
        B_SITE_SOCK, B_ADMIN_SOCK, B_SITE_UIDS, B_ADMIN_UIDS, B_LOCAL_SLOTS, B_ROT_AGE,
        B_PROXY_UIDS, B_PROXY_PROTO, B_RATE_MIN, B_RATE_BURST, B_RATE_GLOBAL, B_MAX_CONNS,
-       B_LOG_IDS, B_LOG_IP, B_PIN_FLOOR_US, B_MAX_ROT_DAY, B_COUNT };
+       B_LOG_IDS, B_LOG_IP, B_PIN_FLOOR_US, B_MAX_ROT_DAY,
+       B_PRE_HELLO_MS, B_PRE_HELLO_EVICT_MS, B_REPLAY_LEDGER, B_MAX_LOGINS_HANDLE, B_COUNT };
 
 /* `seen` is a uint32_t, so the key count is a compile-time invariant rather
  * than something a future key silently overflows. */
@@ -75,7 +84,11 @@ void authd_config_defaults(authd_config_t *out)
     memset(out, 0, sizeof *out);
     out->max_slots = 256u;
     out->handshake_timeout_ms = 10000u;
+    out->pre_hello_timeout_ms = AUTHD_PRE_HELLO_TIMEOUT_MS_DEFAULT;
+    out->pre_hello_evict_grace_ms = AUTHD_PRE_HELLO_EVICT_GRACE_MS_DEFAULT;
     out->idle_timeout_ms = 60000u;
+    out->replay_ledger_slots = 0u;
+    out->max_logins_per_handle_per_min = AUTHD_MAX_LOGINS_PER_HANDLE_DEFAULT;
     out->pad_bucket = SESSION_PAD_BUCKET_DEFAULT;
     out->rotation_due_age_s = AUTHD_ROTATION_AGE_DEFAULT;
     out->pin_floor_us = AUTHD_PIN_FLOOR_US_DEFAULT;
@@ -317,6 +330,10 @@ authd_config_status_t authd_config_parse(const uint8_t *buf, size_t len,
         else if (key_is(k, kn, K_LOG_IP))    { bit = B_LOG_IP; }
         else if (key_is(k, kn, K_PIN_FLOOR_US)) { bit = B_PIN_FLOOR_US; }
         else if (key_is(k, kn, K_MAX_ROT_DAY))  { bit = B_MAX_ROT_DAY; }
+        else if (key_is(k, kn, K_PRE_HELLO_MS)) { bit = B_PRE_HELLO_MS; }
+        else if (key_is(k, kn, K_PRE_HELLO_EVICT_MS)) { bit = B_PRE_HELLO_EVICT_MS; }
+        else if (key_is(k, kn, K_REPLAY_LEDGER)) { bit = B_REPLAY_LEDGER; }
+        else if (key_is(k, kn, K_MAX_LOGINS_HANDLE)) { bit = B_MAX_LOGINS_HANDLE; }
         else {
             if (err_line != NULL) { *err_line = line_no; }
             return AUTHD_CFG_ERR_UNKNOWN_KEY;
@@ -405,6 +422,22 @@ authd_config_status_t authd_config_parse(const uint8_t *buf, size_t len,
             r = parse_u32(v, vn, AUTHD_PIN_FLOOR_US_MIN, AUTHD_PIN_FLOOR_US_MAX, &cfg.pin_floor_us);
         } else if (bit == B_MAX_ROT_DAY) {
             r = parse_u32(v, vn, 0u, AUTHD_MAX_ROTATIONS_DAY_MAX, &cfg.max_rotations_per_day);
+        } else if (bit == B_PRE_HELLO_MS) {
+            r = parse_u32(v, vn, 0u, AUTHD_TIMEOUT_MS_MAX, &u);
+            if (r == AUTHD_CFG_OK && u != 0u && u < AUTHD_TIMEOUT_MS_MIN) {
+                r = AUTHD_CFG_ERR_RANGE;
+            }
+            if (r == AUTHD_CFG_OK) { cfg.pre_hello_timeout_ms = u; }
+        } else if (bit == B_PRE_HELLO_EVICT_MS) {
+            r = parse_u32(v, vn, 0u, AUTHD_TIMEOUT_MS_MAX, &u);
+            if (r == AUTHD_CFG_OK && u != 0u && u < AUTHD_TIMEOUT_MS_MIN) {
+                r = AUTHD_CFG_ERR_RANGE;
+            }
+            if (r == AUTHD_CFG_OK) { cfg.pre_hello_evict_grace_ms = u; }
+        } else if (bit == B_REPLAY_LEDGER) {
+            r = parse_u32(v, vn, 0u, AUTHD_REPLAY_LEDGER_MAX, &cfg.replay_ledger_slots);
+        } else if (bit == B_MAX_LOGINS_HANDLE) {
+            r = parse_u32(v, vn, 0u, AUTHD_MAX_LOGINS_PER_HANDLE_MAX, &cfg.max_logins_per_handle_per_min);
         } else {
             r = parse_u32(v, vn, 1u, SESSION_PAD_BUCKET_MAX, &u);
             if (r == AUTHD_CFG_OK) {
@@ -476,9 +509,47 @@ authd_config_status_t authd_config_parse(const uint8_t *buf, size_t len,
     if (cfg.site_socket[0] != '\0' && strcmp(cfg.site_socket, cfg.admin_socket) == 0) {
         return whole_file(AUTHD_CFG_ERR_PATH_CLASH, "site_socket and admin_socket");
     }
+    if ((seen & (1u << B_PRE_HELLO_MS)) == 0u) {
+        if (cfg.pre_hello_timeout_ms > cfg.handshake_timeout_ms) {
+            cfg.pre_hello_timeout_ms = cfg.handshake_timeout_ms;
+        }
+    } else if (cfg.pre_hello_timeout_ms != 0u && cfg.pre_hello_timeout_ms > cfg.handshake_timeout_ms) {
+        return whole_file(AUTHD_CFG_ERR_RANGE, "pre_hello_timeout_ms (exceeds handshake_timeout_ms)");
+    }
+    if (cfg.replay_ledger_slots != 0u) {
+        const uint32_t min_ledger = (cfg.max_slots < AUTHD_REPLAY_LEDGER_MAX)
+                                        ? cfg.max_slots
+                                        : AUTHD_REPLAY_LEDGER_MAX;
+        if (cfg.replay_ledger_slots < min_ledger) {
+            return whole_file(AUTHD_CFG_ERR_RANGE, "replay_ledger_slots (below min(max_slots, 2048))");
+        }
+    }
     (void)B_COUNT;
     *out = cfg;                 /* the single commit point */
     return AUTHD_CFG_OK;
+}
+
+size_t authd_config_effective_ledger_cap(const authd_config_t *cfg)
+{
+    if (cfg == NULL) {
+        return (size_t)AUTHD_REPLAY_LEDGER_DEFAULT_MIN;
+    }
+    size_t min_cap = ((size_t)cfg->max_slots < (size_t)AUTHD_REPLAY_LEDGER_MAX)
+                         ? (size_t)cfg->max_slots
+                         : (size_t)AUTHD_REPLAY_LEDGER_MAX;
+    if (cfg->replay_ledger_slots != 0u) {
+        const size_t explicit_cap = (size_t)cfg->replay_ledger_slots;
+        return (explicit_cap > (size_t)AUTHD_REPLAY_LEDGER_MAX)
+                   ? (size_t)AUTHD_REPLAY_LEDGER_MAX
+                   : explicit_cap;
+    }
+    size_t cap = (min_cap > (size_t)AUTHD_REPLAY_LEDGER_DEFAULT_MIN)
+                     ? min_cap
+                     : (size_t)AUTHD_REPLAY_LEDGER_DEFAULT_MIN;
+    if (cap > (size_t)AUTHD_REPLAY_LEDGER_MAX) {
+        cap = (size_t)AUTHD_REPLAY_LEDGER_MAX;
+    }
+    return cap;
 }
 
 authd_config_status_t authd_config_load(const char *path, authd_config_t *out, size_t *err_line)

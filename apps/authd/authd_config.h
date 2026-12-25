@@ -46,6 +46,12 @@
 #define AUTHD_PIN_FLOOR_US_DEFAULT 10u
 #define AUTHD_MAX_ROTATIONS_DAY_MAX     1000u
 #define AUTHD_MAX_ROTATIONS_DAY_DEFAULT 16u
+#define AUTHD_PRE_HELLO_TIMEOUT_MS_DEFAULT     3000u
+#define AUTHD_PRE_HELLO_EVICT_GRACE_MS_DEFAULT 1500u
+#define AUTHD_REPLAY_LEDGER_MAX                2048u  /* == HANDSHAKE_PENDING_EXT_MAX */
+#define AUTHD_REPLAY_LEDGER_DEFAULT_MIN        1024u
+#define AUTHD_MAX_LOGINS_PER_HANDLE_DEFAULT    60u
+#define AUTHD_MAX_LOGINS_PER_HANDLE_MAX        10000u
 
 typedef enum {
     AUTHD_CFG_OK = 0,
@@ -120,7 +126,11 @@ typedef struct {
     uint16_t listen_port;                          /* raw loopback listener; 0 = disabled */
     uint32_t max_slots;
     uint32_t handshake_timeout_ms;
+    uint32_t pre_hello_timeout_ms;        /* 0 = disabled, or 100..AUTHD_TIMEOUT_MS_MAX and <= handshake_timeout_ms (F910) */
+    uint32_t pre_hello_evict_grace_ms;    /* 0 = disabled, or 100..AUTHD_TIMEOUT_MS_MAX (F910) */
     uint32_t idle_timeout_ms;
+    uint32_t replay_ledger_slots;         /* 0 = auto (max(min(max_slots, 2048), 1024)); else min(max_slots, 2048)..2048 (F911) */
+    uint32_t max_logins_per_handle_per_min; /* 0 = disabled; 1..10000 (F911) */
     uint32_t pad_bucket;
     /* How old an active device key may get before LOGIN_CODE sets its
      * rotation_due hint. Spec 6.2 defines the flag; neither 10.2 nor 17
@@ -206,5 +216,11 @@ authd_config_status_t authd_config_check_store(const authd_config_t *cfg, char *
  * and every test in the tree runs as one user. --check-config warns instead.
  * Returns 1 and stores the first such uid in *uid_out (when non-NULL), or 0. */
 int authd_config_shared_uid(const authd_config_t *cfg, uid_t *uid_out);
+
+/* Returns the effective pending-handshake replay ledger capacity for `cfg`
+ * (F911): explicit cfg->replay_ledger_slots if nonzero, otherwise
+ * max(min(max_slots, AUTHD_REPLAY_LEDGER_MAX), AUTHD_REPLAY_LEDGER_DEFAULT_MIN)
+ * capped at AUTHD_REPLAY_LEDGER_MAX. */
+size_t authd_config_effective_ledger_cap(const authd_config_t *cfg);
 
 #endif /* MLDSA_AUTHD_CONFIG_H */

@@ -375,6 +375,25 @@ static void test_fake(void)
             "fake: and the core has failed at login-code with no code given out (F431)");
       cc_wipe(&g_cc); fs_wipe(&fs); }
 
+    /* V4-399 (F911): ERROR(0x04) in LOGIN_CODE's place is CC_ERR_UNANSWERED
+     * ("login rate-limited"), not key rejection. */
+    { fs_t fs;
+      uint8_t e4[AUTHMSG_ERROR_CONTENT_LEN];
+      size_t e4l = 0;
+      (void)authmsg_encode_error(e4, sizeof e4, &e4l, AUTHMSG_ERR_RATE_LIMITED);
+      (void)fs_init(&fs, SID, sizeof SID, hid, hl, kp.public_key);
+      (void)fake_login(&fs, &g_cc, hid, hl, &kp, 0u);
+      memset(&code, 0xA5, sizeof code);
+      const cc_status_t st = (fs_send(&fs, e4, e4l, g_in, sizeof g_in, &m) == 0)
+                                 ? cc_login_on_record(&g_cc, g_in, m, &code) : CC_OK;
+      const cc_diag_t *dg = cc_diag(&g_cc);
+      CHECK(st == CC_ERR_UNANSWERED && cc_state(&g_cc) == CC_STATE_FAILED &&
+            sodium_is_zero(code.code, 32) &&
+            dg->kind == CC_DIAG_MESSAGE && strcmp(dg->stage, "login-code") == 0 &&
+            strstr(dg->detail, "rate-limit") != NULL,
+            "fake: ERROR(0x04) as the first record is CC_ERR_UNANSWERED with rate-limit detail (F911)");
+      cc_wipe(&g_cc); fs_wipe(&fs); }
+
     /* ROTATE_ACK must name THIS handle and THIS new key */
     mldsa_keypair_t nkp, other;
     CHECK(mldsa_keypair_generate(&nkp) == 0 && mldsa_keypair_generate(&other) == 0, "fake: new and other keys");

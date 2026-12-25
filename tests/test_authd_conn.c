@@ -2011,6 +2011,137 @@ static void test_log_has_no_code(void)
     authd_log_init(stderr, AUTHD_LOG_ERROR);
 }
 
+/* V4-399 (F911): post-verify per-handle login rate limit returns sealed
+ * ERROR(0x04) without issuing a login code, incrementing logins_issued, or
+ * refunding the per-address rate-limit token. Spoofed/failed ClientAuth does
+ * not consume the victim handle's budget; a second handle is unaffected. */
+static void test_v399_login_ratelimit(void)
+{
+    static const uint8_t HANDLE2[] = { 'd','2','b','b' };
+    daemon_t d;
+    mldsa_keypair_t kp1, kp2, other;
+    CHECK(daemon_start(&d, 8, "loginrl.sqlite3") == 0, "loginrl: daemon starts");
+    CHECK(mldsa_keypair_generate(&kp1) == 0 &&
+          mldsa_keypair_generate(&kp2) == 0 &&
+          mldsa_keypair_generate(&other) == 0,
+          "loginrl: keys generated");
+    enroll(&d, HANDLE1, sizeof HANDLE1, &kp1);
+    enroll(&d, HANDLE2, sizeof HANDLE2, &kp2);
+
+    ratelimit_t rl;
+    static ratelimit_entry_t rl_entries[RATELIMIT_ENTRIES];
+    ratelimit_init(&rl, rl_entries, RATELIMIT_ENTRIES, 1u, 10u, 100u, 10u, d.app.now_ms);
+    d.app.rl = &rl;
+    CHECK(evloop_set_on_addr(&d.ev, authd_conn_on_addr) == 0, "loginrl: on_addr installed");
+
+    d.app.max_logins_per_handle_per_min = 2u;
+    authd_conn_init_login_limiter(&d.app);
+
+    char lpath[512];
+    snprintf(lpath, sizeof lpath, "%s/loginrl.log", g_dir);
+    FILE *lf = fopen(lpath, "w+");
+    if (lf != NULL) { authd_log_init(lf, AUTHD_LOG_WARN); }
+
+    /* Spoofed/failed ClientAuth for HANDLE1 must NOT consume HANDLE1's budget. */
+    {
+        client_t c;
+        CHECK(client_handshake(&d, &c, HANDLE1, sizeof HANDLE1, &other) == 0,
+              "loginrl: spoofed ClientAuth sent");
+        CHECK(PUMP_UNTIL(&d, evloop_active(&d.ev) == 0u),
+              "loginrl: spoofed ClientAuth closed by daemon");
+        client_close(&c);
+        CHECK(d.app.logins_issued == 0u && d.app.logins_rate_limited == 0u && rl.refunded == 0u,
+              "loginrl: failed ClientAuth does not consume login budget or refund (F911)");
+    }
+
+    /* First 2 verified logins for HANDLE1 succeed and are refunded. */
+    for (size_t i = 0; i < 2; i++) {
+        client_t c;
+        uint8_t rec[AUTHD_MAX_RECORD], pt[AUTHD_MAX_RECORD];
+        size_t rec_len = 0, pt_len = 0;
+        authmsg_login_code_t m;
+        CHECK(client_handshake(&d, &c, HANDLE1, sizeof HANDLE1, &kp1) == 0 &&
+              recv_frame(&d, c.fd, rec, sizeof rec, &rec_len) == 0 &&
+              session_open(&c.sess, rec, rec_len, pt, sizeof pt, &pt_len) == SESSION_OK &&
+              authmsg_decode_login_code(pt, pt_len, &m) == AUTHMSG_OK,
+              "loginrl: login within per-handle limit issues LOGIN_CODE (F911)");
+        client_close(&c);
+        CHECK(PUMP_UNTIL(&d, evloop_active(&d.ev) == 0u), "loginrl: allowed slot closed");
+    }
+    CHECK(d.app.logins_issued == 2u && d.app.logins_rate_limited == 0u && rl.refunded == 2u,
+          "loginrl: allowed logins incremented logins_issued and refunded tokens (F911)");
+
+    /* 3rd verified login for HANDLE1 is refused with sealed ERROR(0x04),
+     * no login code, no logins_issued bump, and no refund. */
+    {
+        client_t c;
+        uint8_t rec[AUTHD_MAX_RECORD], pt[AUTHD_MAX_RECORD];
+        size_t rec_len = 0, pt_len = 0;
+        const uint64_t fail_before = d.app.handshakes_failed;
+        CHECK(client_handshake(&d, &c, HANDLE1, sizeof HANDLE1, &kp1) == 0 &&
+              recv_frame(&d, c.fd, rec, sizeof rec, &rec_len) == 0 &&
+              session_open(&c.sess, rec, rec_len, pt, sizeof pt, &pt_len) == SESSION_OK,
+              "loginrl: 3rd login receives a sealed record");
+        CHECK(reply_error_code(pt, pt_len) == AUTHMSG_ERR_RATE_LIMITED,
+              "loginrl: 3rd login answered sealed ERROR(0x04) AUTHMSG_ERR_RATE_LIMITED (F911)");
+        CHECK(d.app.logins_issued == 2u && d.app.logins_rate_limited == 1u &&
+              d.app.handshakes_failed == fail_before + 1u && rl.refunded == 2u,
+              "loginrl: rate-limited login issues no code, bumps counter, and does not refund (F911)");
+        client_close(&c);
+        CHECK(PUMP_UNTIL(&d, evloop_active(&d.ev) == 0u), "loginrl: limited slot closed");
+    }
+
+    /* A second distinct handle is unaffected. */
+    {
+        client_t c;
+        uint8_t rec[AUTHD_MAX_RECORD], pt[AUTHD_MAX_RECORD];
+        size_t rec_len = 0, pt_len = 0;
+        authmsg_login_code_t m;
+        CHECK(client_handshake(&d, &c, HANDLE2, sizeof HANDLE2, &kp2) == 0 &&
+              recv_frame(&d, c.fd, rec, sizeof rec, &rec_len) == 0 &&
+              session_open(&c.sess, rec, rec_len, pt, sizeof pt, &pt_len) == SESSION_OK &&
+              authmsg_decode_login_code(pt, pt_len, &m) == AUTHMSG_OK,
+              "loginrl: second distinct handle still logs in while HANDLE1 is capped (F911)");
+        client_close(&c);
+        CHECK(PUMP_UNTIL(&d, evloop_active(&d.ev) == 0u), "loginrl: HANDLE2 slot closed");
+    }
+    CHECK(d.app.logins_issued == 3u && rl.refunded == 3u,
+          "loginrl: HANDLE2 login issued and refunded (F911)");
+
+    /* After 60 s window expires, HANDLE1 may log in again. */
+    d.app.now_ms += (uint64_t)AUTHD_HANDLE_LOGIN_WINDOW_MS;
+    {
+        client_t c;
+        uint8_t rec[AUTHD_MAX_RECORD], pt[AUTHD_MAX_RECORD];
+        size_t rec_len = 0, pt_len = 0;
+        authmsg_login_code_t m;
+        CHECK(client_handshake(&d, &c, HANDLE1, sizeof HANDLE1, &kp1) == 0 &&
+              recv_frame(&d, c.fd, rec, sizeof rec, &rec_len) == 0 &&
+              session_open(&c.sess, rec, rec_len, pt, sizeof pt, &pt_len) == SESSION_OK &&
+              authmsg_decode_login_code(pt, pt_len, &m) == AUTHMSG_OK,
+              "loginrl: HANDLE1 logs in again after 60 s window (F911)");
+        client_close(&c);
+        CHECK(PUMP_UNTIL(&d, evloop_active(&d.ev) == 0u), "loginrl: post-window slot closed");
+    }
+
+    authd_log_init(stderr, AUTHD_LOG_ERROR);
+    char *buf = NULL;
+    long sz = 0;
+    if (lf != NULL && fflush(lf) == 0 && fseek(lf, 0, SEEK_END) == 0 && (sz = ftell(lf)) > 0 &&
+        fseek(lf, 0, SEEK_SET) == 0) {
+        buf = (char *)calloc((size_t)sz + 1u, 1u);
+        if (buf != NULL && fread(buf, 1u, (size_t)sz, lf) != (size_t)sz) { buf[0] = '\0'; }
+    }
+    CHECK(buf != NULL && strstr(buf, "event=login-rate-limited") != NULL,
+          "loginrl: journal logged WARN event=login-rate-limited (F911)");
+    free(buf);
+    if (lf != NULL) { (void)fclose(lf); }
+    mldsa_keypair_free(&kp1);
+    mldsa_keypair_free(&kp2);
+    mldsa_keypair_free(&other);
+    daemon_stop(&d);
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -2036,6 +2167,7 @@ int main(void)
     test_rotate_drop_tokens();
     test_rotate_late();
     test_v396_rotate_cap();
+    test_v399_login_ratelimit();
     test_bye_length();
     test_journal_holds_no_key_material();
     test_log_has_no_code();

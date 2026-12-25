@@ -67,10 +67,16 @@ typedef struct {
      * deadline set at accept stands, and serving a frame does not re-arm it:
      * the idle deadline belongs to a live session only. */
     int          established;
+    /* PROTO slots: at least one frame has been dispatched to on_frame, so the
+     * shorter pre-ClientHello deadline no longer applies and the slot is no
+     * longer eligible for silent pre-ClientHello eviction (F910). */
+    int          frame_seen;
     slot_state_t state;
     conn_io_t    io;
     uint64_t     deadline_ms;   /* absolute; 0 = none */
+    uint64_t     hs_deadline_ms;/* absolute full handshake deadline; 0 = none (F910) */
     uint64_t     opened_ms;
+    uint64_t     gen;           /* monotonic slot generation; prevents stale revents after reuse (F910) */
     size_t       index;
     void        *user;          /* V4-8b hangs the connection state machine here */
 } authd_slot_t;
@@ -188,6 +194,8 @@ typedef struct {
     size_t n_listeners;
 
     uint32_t handshake_timeout_ms;   /* deadline applied to a fresh connection */
+    uint32_t pre_hello_timeout_ms;   /* shorter deadline until first frame; 0 = disabled (F910) */
+    uint32_t pre_hello_evict_grace_ms; /* oldest silent pre-ClientHello eviction grace; 0 = disabled (F910) */
     uint32_t idle_timeout_ms;        /* deadline re-armed after each frame */
 
     int stopping;                    /* set by evloop_stop(): drain, accept no more */
@@ -205,6 +213,8 @@ typedef struct {
     /* counters for tests (selected totals logged on shutdown in authd_main.c) */
     uint64_t accepted;
     uint64_t refused_no_slot;
+    uint64_t evicted_pre_hello;      /* silent pre-ClientHello slots evicted when pool full (F910) */
+    uint64_t next_slot_gen;          /* monotonic generation counter for slot reuse (F910) */
     uint64_t closed_deadline;
     uint64_t closed_protocol;
     uint64_t closed_peer;
@@ -223,9 +233,11 @@ typedef struct {
         uint64_t said_ms;
     } peer_reject[AUTHD_MAX_LISTENERS][EVLOOP_PEER_REJECT_UIDS];
     uint64_t accept_retry_ms[AUTHD_MAX_LISTENERS];
-    /* B-07 / F913: interval throttle for accept-refused-no-slot. */
+    /* B-07 / F913: interval throttle for accept-refused-no-slot and evicted-pre-hello. */
     int      refused_no_slot_logged;
     uint64_t refused_no_slot_log_ms;
+    int      evicted_pre_hello_logged;
+    uint64_t evicted_pre_hello_log_ms;
     /* F307: the listener a connection was last accepted on. The next turn
      * starts with the one after it, so a listener whose queue is never empty
      * cannot take every freed slot ahead of the others. */
@@ -296,6 +308,15 @@ int evloop_add_local_listener(evloop_t *ev, int fd, const uid_t *allow, size_t n
  * is refused with accept-refused-no-slot as if the table were that size.
  * For a daemon with fewer descriptors than slots (F207). 1..n_slots. */
 int evloop_set_slot_cap(evloop_t *ev, size_t cap);
+
+/* Configures the shorter initial deadline applied to a PROTO slot before its
+ * first frame is dispatched (F910). 0 disables (default). */
+void evloop_set_pre_hello_timeout(evloop_t *ev, uint32_t ms);
+
+/* Configures oldest-silent-slot eviction when the PROTO pool is full (F910).
+ * Only ACTIVE PROTO slots with !established && !frame_seen and age >= grace_ms
+ * are eligible. 0 disables (default). */
+void evloop_set_pre_hello_evict(evloop_t *ev, uint32_t grace_ms);
 
 int evloop_set_local(evloop_t *ev, authd_slot_t *local_slots, size_t n_local_slots,
                      evloop_on_line_fn on_line);

@@ -1,0 +1,8 @@
+PH1|^test_authd_evloop$|v399-ph: silent slot gets pre_hello_timeout_ms with full hs_deadline_ms saved (F910)
+PH2|^test_authd_evloop$|v399-ph: first frame promotes deadline_ms to hs_deadline_ms without needing slot->user (F910)
+PH3|^test_authd_evloop$|v399-evict: silent slot younger than grace_ms is NOT evicted (F910)
+PH4|^test_authd_evloop$|v399-evict: oldest silent slot past grace evicted; frame_seen slot protected (F910)
+HL1|^test_authd_conn$|loginrl: 3rd login answered sealed ERROR(0x04) AUTHMSG_ERR_RATE_LIMITED (F911)
+HL2|^test_authd_conn$|loginrl: 3rd login answered sealed ERROR(0x04) AUTHMSG_ERR_RATE_LIMITED (F911)
+HL3|^test_client_core$|fake: ERROR(0x04) as the first record is CC_ERR_UNANSWERED with rate-limit detail (F911)
+RL3|^test_authd_cli$|v399 cfg: explicit replay_ledger_slots decouples ledger from max_slots (F911)

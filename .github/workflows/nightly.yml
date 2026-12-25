@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 188 Linux campaigns balanced into 28 parallel shards (measured
+        # 189 Linux campaigns balanced into 28 parallel shards (measured
         # per-mutant weights in tools/nightly_shard.py; 1 preflight + 1 final
         # clean suite per shard via --shard). v35 stays in mutations-macos below
         # because its anchors are macOS-only.
