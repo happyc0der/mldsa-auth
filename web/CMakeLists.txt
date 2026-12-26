@@ -12,12 +12,21 @@ set_target_properties(mldsa_client_module PROPERTIES OUTPUT_NAME mldsa_client SU
 target_link_libraries(mldsa_client_module PRIVATE mldsa_client_wasm)
 target_compile_options(mldsa_client_module PRIVATE ${MLDSA_HARDENING_FLAGS})
 file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/exports.txt _mldsa_exports REGEX "^_")
+if(MLDSA_COVERAGE)
+  # Coverage-only gcov dump helper (web/module_entry.c) and NODERAWFS so
+  # __gcov_dump() writes/merges .gcda files in build-wasm-cov. web/exports.txt
+  # and non-coverage builds stay untouched.
+  list(APPEND _mldsa_exports _mldsa_cov_dump)
+  set(_mldsa_wasm_env_flags -sENVIRONMENT=node -sNODERAWFS=1)
+else()
+  set(_mldsa_wasm_env_flags -sENVIRONMENT=web,worker,node -sFILESYSTEM=0)
+endif()
 list(JOIN _mldsa_exports "," _mldsa_exports_csv)
 target_link_options(mldsa_client_module PRIVATE
   ${MLDSA_WASM_LINK_FLAGS}
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createMldsaClient
-  -sENVIRONMENT=web,worker,node
-  -sFILESYSTEM=0 -sDYNAMIC_EXECUTION=0
+  ${_mldsa_wasm_env_flags}
+  -sDYNAMIC_EXECUTION=0
   "-sEXPORTED_FUNCTIONS=${_mldsa_exports_csv}"
   "-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32,HEAPF64,UTF8ToString")
 set_property(TARGET mldsa_client_module APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.txt)

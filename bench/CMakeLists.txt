@@ -56,6 +56,15 @@ target_compile_options(bench_decoy PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANI
 target_compile_definitions(bench_decoy PRIVATE ${MLDSA_HARDENING_DEFS} _GNU_SOURCE=1)
 target_link_options(bench_decoy PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
 
+# bench_ct_timing (V4-402, F17): Dudect 5-cut Welch's t-test probes across
+# core constant-time primitives and state paths, wired into bench_smoke (no
+# extra CTest added so doc_test_counts stays unchanged).
+add_executable(bench_ct_timing bench_ct_timing.c)
+target_link_libraries(bench_ct_timing PRIVATE mldsa_bench mldsa_core)
+target_compile_options(bench_ct_timing PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
+target_compile_definitions(bench_ct_timing PRIVATE ${MLDSA_HARDENING_DEFS} MLDSA_INTERNAL_BARE_SIGN)
+target_link_options(bench_ct_timing PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
+
 target_link_libraries(bench_primitives PRIVATE mldsa_demo)
 target_compile_definitions(bench_primitives PRIVATE MLDSA_INTERNAL_BARE_SIGN)
 target_link_libraries(bench_handshake PRIVATE mldsa_demo)
@@ -71,6 +80,7 @@ add_test(NAME bench_smoke
     -DBENCH_SESSION=$<TARGET_FILE:bench_session>
     -DBENCH_AUTHD=$<TARGET_FILE:bench_authd>
     -DBENCH_DECOY=$<TARGET_FILE:bench_decoy>
+    -DBENCH_CT_TIMING=$<TARGET_FILE:bench_ct_timing>
     -P ${CMAKE_CURRENT_SOURCE_DIR}/run_smoke.cmake
 )
 set_tests_properties(bench_smoke PROPERTIES TIMEOUT 300)

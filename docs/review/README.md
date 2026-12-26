@@ -87,14 +87,12 @@ register says how. **F91** closed in V4-394 (`liboqs` bumped from 0.16.0 to
 extended to forbid SLH-DSA/SPHINCS+ symbols as well as LMS/HSS/LM-OTS/XMSS).
 Still open:
 
-Three rows older than the packet also stay open, by their own account (this
+One row older than the packet also stays open, by its own account (this
 page said only F91 until V4-38, F120):
 
 | Finding | Severity | In one line |
 |---|---|---|
-| F5 | Med | Coverage had been measured once, before the daemon existed. Since V4-40 `apps/authd/` has a figure ([coverage.md](../v4/coverage.md)), and the security checks it found untested (F122) are all covered, the last (`REVOKE-TOKENS handle=`) in V4-60. The wasm build is not measured |
 | F15 | Info | v1's x86_64 performance target was never measured on x86_64, and v1's code is gone, so it cannot be |
-| F17 | Med | Req 4.9 (no secret-dependent control flow) is partly pinned: since V4-15b a gate fails if a constant-time comparison site stops using one, but nothing measures timing. Req 4.8, its other half, closed in V4-11. Since V4-65 one path is measured, §7.3's decoy flow (`bench_decoy`), and it found F135 |
 
 Five more are open in the register, each with its reasons there. This list
 was missing all of them until V4-266, and since V4-268

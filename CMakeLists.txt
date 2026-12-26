@@ -252,9 +252,20 @@ if(MLDSA_COVERAGE)
   if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "MLDSA_COVERAGE needs clang's source-based coverage, not ${CMAKE_C_COMPILER_ID}")
   endif()
-  add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
-  add_compile_definitions(MLDSA_COVERAGE=1)
-  add_link_options(-fprofile-instr-generate)
+  if(EMSCRIPTEN)
+    # Emscripten 6.0.9 pairs LLVM 24.0.0git (which expects raw profile v11)
+    # with compiler-rt/lib/profile pinned to INSTR_PROF_RAW_VERSION 10, causing
+    # initializeValueProfRuntimeRecord OOB crashes and llvm-profdata rejection
+    # under -fprofile-instr-generate. Use gcov (.gcno/.gcda) for WASM coverage
+    # builds instead; native builds continue using clang source-based coverage.
+    add_compile_options(--coverage)
+    add_compile_definitions(MLDSA_COVERAGE=1)
+    add_link_options(--coverage)
+  else()
+    add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+    add_compile_definitions(MLDSA_COVERAGE=1)
+    add_link_options(-fprofile-instr-generate)
+  endif()
 endif()
 
 # --- Test discovery ---------------------------------------------------------

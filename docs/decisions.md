@@ -25712,3 +25712,57 @@ stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
    campaigns (191 Linux + `v35`), 1,136 anchors, 41 secure-memory sites, 5 open
    register findings (`F151`, `F152`, `F435`, `F892`, `F893`), and spec
    v1.144 (erratum 216).
+
+## V4-402 — Batch D: `F5` WASM/JS coverage, `F17` Dudect timing harness, rehearsal browser retry
+
+1. **`F5` closed (`CMakeLists.txt`, `web/CMakeLists.txt`, `web/module_entry.c`, `tests/test_client_wasm.c`, `tools/audit/coverage_wasm.sh`):**
+   under `EMSCRIPTEN AND MLDSA_COVERAGE` only, build with `--coverage` (gcov
+   `.gcno`/`.gcda`), `-sENVIRONMENT=node -sNODERAWFS=1`, and a coverage-only
+   `_mldsa_cov_dump` export calling `__gcov_dump(); __gcov_reset();`, leaving
+   `web/exports.txt` and non-coverage `build-wasm-p` untouched (native builds
+   keep `-fprofile-instr-generate -fcoverage-mapping`). Emscripten 6.0.9 pairs
+   LLVM 24.0.0git (which emits/expects raw profile v11) with
+   `compiler-rt/lib/profile/InstrProfData.inc` pinned to
+   `INSTR_PROF_RAW_VERSION 10`, so `-fprofile-instr-generate` crashes in
+   `initializeValueProfRuntimeRecord` and is rejected by `llvm-profdata`; gcov
+   avoids that mismatch completely. Added `ccw_diag_stage` check in
+   `tests/test_client_wasm.c` (24/24 functions in native `client_wasm.c`).
+   `tools/audit/coverage_wasm.sh` runs `test_vectors`, `test_client_core_kat`,
+   the inline `mldsa_client.wasm` driver, and all 5 Node JS suites (with the
+   three live-daemon suites dumping WASM gcov counters on exit), aggregates
+   `llvm-cov gcov -i -b -f` filtered to `src/` and `apps/authd/`, and
+   aggregates `NODE_V8_COVERAGE` (stripping `?query` strings, elementary-
+   interval sweep for nested `count=0` ranges, UTF-16 offsets). Measured
+   2026-12-25: WASM C `55.7%` lines (`2294/4122`), `75.9%` funcs (`205/270`),
+   `62.7%` br-exec (`2010/3204`), `35.4%` br-taken (`1135/3204`) — `src/`
+   `70.3%` (`1292/1839`), `apps/authd/` `43.9%` (`1002/2283`, `client_wasm.c`
+   `88.7%` lines / `27/27` funcs, `sha1.c`/`ws.c` unlinked); Node V8 JS
+   `94.0%` lines (`1731/1842`), `93.5%` funcs (`173/185`), `83.1%` blocks
+   (`837/1007`). Browser-only `timing.mjs` and IndexedDB branches in
+   `store.mjs` execute in Chromium, not Node. Full tables in
+   `docs/v4/coverage.md`.
+2. **`F17` closed (`bench/bench_ct_timing.c`, `bench/CMakeLists.txt`, `bench/run_bench.sh`, `bench/run_smoke.cmake`, `docs/review/CLAIMS.md`):**
+   added Dudect 5-cut Welch's t-test harness (100%, 99%, 90%, 75%, 50% pooled
+   percentiles, threshold `|t| > 4.5`) with `--csv`, `--smoke`, and
+   `--samples N` across 8 probes (`sodium_memcmp` 32 B and 1952 B,
+   `sodium_is_zero` 256 B padding bucket, `aead_decrypt` bad-tag reject,
+   `mlkem_decaps` + `kex_derive_session_key_v2`, `handshake_pending_get_digest`
+   full 256-entry ledger, `kex_shared_secret` `sk0_vs_sk1` on one hot guarded
+   page each — fixing an initial 256-page DTLB artifact of `|t|=5.913` — and
+   `mldsa_sign` `sk0_vs_sk1` with high FIPS 204 rejection-sampling variance
+   noted) plus a volatile `noinline` early-exit positive calibration control
+   (byte 0 vs byte 31). Wired into `bench_smoke` (CTest count unchanged) and
+   `bench/run_bench.sh`. Measured 2026-12-25 on Apple M4 Pro arm64 Release:
+   all 8 probes (10 pairs) `max |t| <= 3.05` (text) / `2.114` (csv), with
+   `kex_shared_secret_x25519` `sk0_vs_sk1` at `1.07` (text) / `0.344` (csv),
+   `mldsa_sign_fips204` at `0.91` / `1.355`, and the positive control tripping
+   at `695.20` (text) / `574.088` (csv). Full table in `bench/results.md`.
+3. **`tools/rehearsal_browser.mjs`:** retried initial
+   `b.navigate(\`${origin}/login.html\`)` up to 3 times with 500 ms backoff
+   when `location.protocol !== 'https:'` (Caddy/Chrome initial
+   `chrome-error://` race), preserving the strict `window.isSecureContext ===
+   true && location.protocol === 'https:'` assertion.
+4. **Gates:** removed `F5` and `F17` from `legacy_open_prose` in
+   `tools/audit/check_claim_map.py` (leaving only `F15`), updated
+   `docs/v4/audit.md`, and updated `docs/review/README.md` (`"One row older
+   than the packet..."`).

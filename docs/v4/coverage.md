@@ -254,3 +254,92 @@ a gap.
   reason.
 - **Not gated.** A later step that lowers these figures fails nothing. The
   figures are a dated measurement, re-run with the command above.
+
+## WebAssembly and browser JS coverage (V4-402, audit F5)
+
+Measured 2026-12-25 on macOS 27.0.0 (arm64) with Emscripten 6.0.9 and Node.js
+v24.21.0 via `tools/audit/coverage_wasm.sh "$PWD/build-p" --clean`.
+
+- **Why gcov on WebAssembly:** Emscripten 6.0.9 pairs LLVM 24.0.0git (which
+  emits and expects raw profile format v11) with
+  `compiler-rt/lib/profile/InstrProfData.inc` pinned to
+  `INSTR_PROF_RAW_VERSION 10`. Under `-fprofile-instr-generate` that mismatch
+  triggers `initializeValueProfRuntimeRecord` out-of-bounds crashes and
+  `llvm-profdata` rejection. Under `EMSCRIPTEN AND MLDSA_COVERAGE`, the build
+  uses `--coverage` (gcov `.gcno`/`.gcda`), `-sENVIRONMENT=node -sNODERAWFS=1`,
+  and a single coverage-only `_mldsa_cov_dump` export in `web/module_entry.c`
+  calling `__gcov_dump(); __gcov_reset();`. Non-coverage `build-wasm-p` and
+  `web/exports.txt` stay untouched.
+- **What ran:** `test_vectors.wasm`, `test_client_core_kat.wasm`, the inline
+  `mldsa_client.wasm` driver, and all 5 Node JS suites under
+  `NODE_V8_COVERAGE` (`tests/web_pages.mjs`, `tests/wasm_interop.mjs`,
+  `tests/web_flows.mjs`, `tests/site_sessions.mjs`, and
+  `examples/site-node/authd.test.mjs`), with the three live-daemon suites
+  dumping `mldsa_client.wasm` gcov counters on exit.
+- **Native `client_wasm.c`:** `tests/test_client_wasm.c` now calls
+  `ccw_diag_stage`, bringing native `client_wasm.c` function coverage to 24/24.
+
+### WebAssembly C (`llvm-cov gcov -i -b -f`, filtered to `src/` and `apps/authd/`)
+
+18 `.gcda` files collected; `apps/authd/passphrase_common.c` is a data-only
+wordlist array with no executable code, and `apps/authd/sha1.c` / `ws.c` are
+compiled into `mldsa_ws` (not linked into the browser client, which uses the
+host WebSocket API).
+
+| Area | Lines | Functions | Branches executed | Branches taken |
+|---|---|---|---|---|
+| `src/` | 70.3% (1292/1839) | 88.9% (112/126) | 88.6% (1055/1191) | 47.5% (566/1191) |
+| `apps/authd/` | 43.9% (1002/2283) | 64.6% (93/144) | 47.4% (955/2013) | 28.3% (569/2013) |
+| all WASM C | 55.7% (2294/4122) | 75.9% (205/270) | 62.7% (2010/3204) | 35.4% (1135/3204) |
+
+| File | Lines | Functions | Branches executed | Branches taken |
+|---|---|---|---|---|
+| `apps/authd/authmsg.c` | 54.4% (136/250) | 11/16 | 68.8% (128/186) | 36.0% (67/186) |
+| `apps/authd/client_core.c` | 74.5% (321/431) | 30/33 | 93.6% (262/280) | 50.7% (142/280) |
+| `apps/authd/client_wasm.c` | 88.7% (188/212) | 27/27 | 100.0% (132/132) | 58.3% (77/132) |
+| `apps/authd/keyfile.c` | 20.1% (112/557) | 12/33 | 23.6% (120/508) | 11.6% (59/508) |
+| `apps/authd/passphrase.c` | 74.9% (245/327) | 13/15 | 81.3% (313/385) | 58.2% (224/385) |
+| `apps/authd/sha1.c` | 0.0% (0/52) | 0/3 | 0.0% (0/20) | 0.0% (0/20) |
+| `apps/authd/ws.c` | 0.0% (0/454) | 0/17 | 0.0% (0/502) | 0.0% (0/502) |
+| `src/crypto/aead.c` | 80.6% (29/36) | 2/2 | 83.3% (30/36) | 44.4% (16/36) |
+| `src/crypto/kex.c` | 79.3% (88/111) | 6/6 | 94.7% (72/76) | 51.3% (39/76) |
+| `src/crypto/mldsa_wrap.c` | 74.3% (110/148) | 9/9 | 93.9% (124/132) | 54.5% (72/132) |
+| `src/crypto/mlkem_wrap.c` | 72.3% (60/83) | 5/5 | 91.7% (44/48) | 60.4% (29/48) |
+| `src/protocol/handshake.c` | 61.7% (518/839) | 41/50 | 81.6% (391/479) | 42.4% (203/479) |
+| `src/protocol/keystore.c` | 78.3% (47/60) | 7/8 | 92.9% (52/56) | 48.2% (27/56) |
+| `src/protocol/session.c` | 78.7% (188/239) | 17/21 | 91.0% (162/178) | 50.6% (90/178) |
+| `src/protocol/transcript.c` | 76.1% (210/276) | 15/15 | 96.5% (164/170) | 48.2% (82/170) |
+| `src/util/mldsa_version.c` | 100.0% (2/2) | 1/1 | 0.0% (0/0) | 0.0% (0/0) |
+| `src/util/secure_mem.c` | 83.3% (15/18) | 3/3 | 100.0% (10/10) | 50.0% (5/10) |
+| `src/util/secure_mem_info.c` | 100.0% (8/8) | 2/2 | 100.0% (2/2) | 50.0% (1/2) |
+| `src/util/wire_int.c` | 89.5% (17/19) | 4/4 | 100.0% (4/4) | 50.0% (2/4) |
+
+### Browser and Node JS (`NODE_V8_COVERAGE`, Node v24.21.0)
+
+`tools/audit/coverage_wasm.sh` strips `?query` strings, resolves nested V8
+`count=0` ranges via elementary-interval sweep per script entry before
+unioning across processes, and maps offsets in UTF-16 code units.
+
+| Area | Lines | Functions | Blocks |
+|---|---|---|---|
+| `web/client/` | 96.4% (700/726) | 89.6% (86/96) | 87.4% (318/364) |
+| `web/pages/` | 85.8% (309/360) | 100.0% (22/22) | 50.3% (75/149) |
+| `examples/site-node/` | 95.5% (722/756) | 97.0% (65/67) | 89.9% (444/494) |
+| all JS | 94.0% (1731/1842) | 93.5% (173/185) | 83.1% (837/1007) |
+
+| File | Lines | Functions | Blocks |
+|---|---|---|---|
+| `examples/site-node/authd.mjs` | 97.2% (239/246) | 25/26 | 107/115 |
+| `examples/site-node/server.mjs` | 94.7% (483/510) | 40/41 | 337/379 |
+| `web/client/authd-client.mjs` | 99.2% (350/353) | 37/37 | 144/163 |
+| `web/client/flows.mjs` | 99.6% (230/231) | 21/21 | 129/145 |
+| `web/client/store.mjs` | 84.5% (120/142) | 28/38 | 45/56 |
+| `web/pages/account.mjs` | 92.4% (97/105) | 4/4 | 13/43 |
+| `web/pages/common.mjs` | 93.2% (82/88) | 14/14 | 39/49 |
+| `web/pages/enroll.mjs` | 83.3% (50/60) | 0/0 | 5/16 |
+| `web/pages/login.mjs` | 65.8% (52/79) | 2/2 | 5/18 |
+| `web/pages/recover.mjs` | 100.0% (17/17) | 0/0 | 2/9 |
+| `web/pages/site-fetch.mjs` | 100.0% (11/11) | 2/2 | 11/14 |
+
+Browser-only `web/client/timing.mjs` and IndexedDB branches in
+`web/client/store.mjs` execute in Chromium, not Node.

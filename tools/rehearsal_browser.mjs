@@ -44,7 +44,12 @@ try {
   const ws = [];
   b.on((method, p) => { if (method === 'Network.webSocketCreated') { ws.push(p.url); } });
   await b.send('Network.enable');
-  await b.navigate(`${origin}/login.html`);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await b.navigate(`${origin}/login.html`);
+    const proto = await b.eval('location.protocol').catch(() => '');
+    if (proto === 'https:') { break; }
+    if (attempt < 3) { await new Promise((r) => setTimeout(r, 500)); }
+  }
   check(await b.eval('window.isSecureContext') === true && (await b.eval('location.protocol')) === 'https:',
         `the page is a secure context on ${origin}`);
   let r = await act(b, 'enroll.html', { user, invite, passphrase: PASS });

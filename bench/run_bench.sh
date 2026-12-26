@@ -36,7 +36,7 @@ SUITES=$(sed -n 's/^foreach(_bench \(.*\))$/\1/p' "$(dirname "$0")/CMakeLists.tx
 # beside bench_authd and never added to this line, so the one bench that
 # measures whether an enrolled handle can be told from an unknown one was
 # run by nothing but its 8-sample smoke.
-SUITES="$SUITES authd decoy"
+SUITES="$SUITES authd decoy ct_timing"
 DECLARED=$(sed -n 's/^add_executable(bench_\([a-z_]*\) .*/\1/p' "$(dirname "$0")/CMakeLists.txt" | grep -v '^\$' | sort | tr '\n' ' ')
 for t in $DECLARED; do
     case " $SUITES " in

@@ -281,6 +281,8 @@ int main(void)
                               g_out, sizeof g_out, &n) == CC_ERR_KEYFILE && n == 0u && ccw_state(h) == CC_STATE_PINNED &&
                   strcmp(ccw_diag_detail(h), "kdf-parameters-out-of-range") == 0,
               "cost: an envelope that asks for five passes is refused before the KDF runs (F753)");
+        CHECK(strcmp(ccw_diag_stage(h), "envelope") == 0 && strcmp(ccw_diag_stage(NULL), "") == 0,
+              "diag: ccw_diag_stage reports the failing stage and returns empty string for NULL (F5)");
         ek2[13] = (uint8_t)CC_KDF_OPS_BROWSER;
         ek2[18] = 0x10u; ek2[20] = 0x04u;                  /* 256 MiB and 1 KiB */
         CHECK(ccw_login_begin(h, (const uint8_t *)d.hid, CC_HANDLE_LEN, ek2, d.ek_len, PASS, (uint32_t)strlen(PASS), 0,

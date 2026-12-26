@@ -1111,3 +1111,40 @@ same profiles.
   WebSocket upgrade (1 RTT) in front of the daemon (spec §7.1). A browser
   login adds the key's unlock (above), and the daemon's real path adds
   the store (V4-12). The demo server is single-connection.
+
+## Constant-time timing probes (V4-402, audit F17)
+
+Measured 2026-12-25 via `build-p/bench/bench_ct_timing` (text and `--csv`
+runs), wired into `bench_smoke` and `bench/run_bench.sh`.
+
+- **Environment:** Apple M4 Pro (10 performance + 4 efficiency cores),
+  Darwin 27.0.0 arm64, clang 21.0.0 (`-O3 -DNDEBUG -Wall -Wextra -Werror
+  -fstack-protector-strong`), liboqs 0.17.0 (NEON aarch64 backend,
+  `OQS_DIST_BUILD=OFF`), libsodium 1.0.22, `USER_INTERACTIVE` QoS,
+  `CLOCK_MONOTONIC_RAW` (41.0 ns resolution).
+- **Method:** Dudect 5-cut Welch's t-test across 100%, 99%, 90%, 75%, and
+  50% pooled percentile cuts (threshold `|t| > 4.5`), `n=4000` per class
+  (`mldsa_sign_fips204` capped at `n=2000` per class). `kex_shared_secret_x25519`
+  compares `sk0_vs_sk1` on one hot guarded page each (an earlier prototype
+  cycled 256 guarded pages for one class, creating a DTLB artifact of
+  `|t|=5.913`).
+
+| Probe | Pair | Batch | `n`/class | `max \|t\|` (text) | `max \|t\|` (csv) | Verdict |
+|---|---|---|---|---|---|---|
+| `sodium_memcmp_32` | `byte0_vs_byte31` | 64 | 4000 | 1.63 | 1.222 | below 4.5 |
+| `sodium_memcmp_1952` | `byte0_vs_byte1951` | 8 | 4000 | 0.94 | 0.766 | below 4.5 |
+| `sodium_is_zero_pad_256` | `clean_vs_byte0` | 32 | 4000 | 1.60 | 2.114 | below 4.5 |
+| `sodium_is_zero_pad_256` | `byte0_vs_last` | 32 | 4000 | 0.87 | 1.277 | below 4.5 |
+| `aead_decrypt_bad_tag` | `tag0_vs_tag15` | 8 | 4000 | 1.52 | 1.788 | below 4.5 |
+| `mlkem_decaps_plus_kdf_v2` | `valid_vs_tampered_ct` | 1 | 4000 | 1.57 | 1.718 | below 4.5 |
+| `pending_get_digest_256` | `slot0_vs_slot255` | 1 | 4000 | 1.34 | 0.799 | below 4.5 |
+| `pending_get_digest_256` | `slot0_vs_absent` | 1 | 4000 | 3.05 | 1.443 | below 4.5 |
+| `kex_shared_secret_x25519` | `sk0_vs_sk1` | 1 | 4000 | 1.07 | 0.344 | below 4.5 |
+| `mldsa_sign_fips204` | `sk0_vs_sk1` | 1 | 2000 | 0.91 | 1.355 | below 4.5 |
+| `positive_control_early_exit` | `byte0_vs_byte31` | 64 | 4000 | 695.20 | 574.088 | PASS (tripped > 4.5) |
+
+- **Notes:** `slot0_vs_slot255` isolates `find_slot()`; `slot0_vs_absent`
+  includes the post-scan early return. `mldsa_sign_fips204` runs FIPS 204
+  rejection sampling, which adds high per-signature variance. Finite-N
+  statistical testing is empirical evidence on this CPU and compiler, not a
+  formal microarchitectural proof; `F151` and `F152` remain open.
