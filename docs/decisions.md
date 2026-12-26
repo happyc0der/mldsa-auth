@@ -25766,3 +25766,17 @@ stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
    `tools/audit/check_claim_map.py` (leaving only `F15`), updated
    `docs/v4/audit.md`, and updated `docs/review/README.md` (`"One row older
    than the packet..."`).
+
+## V4-403 — Re-anchor `v49b B1` to `store_backup_begin` after V4-400
+
+Nightly run `51879477740` on `V4-402` (`d483b8a`) passed 42/44 jobs (all 27
+other mutation shards passed; `ProVerif model + controls` failed with an
+external HTTP 504 during download). Shard 1 caught one real mutation survivor:
+`v49b B1` (`SURVIVED(BAD: [the backup is not 0600])`). `V4-400` (`F549`)
+switched `apps/authd/localapi.c`'s `BACKUP` handler (`authd_e2e`) from
+`store_backup()` to `store_backup_begin()`, while `tools/mutations/mutate_v49b.py`
+`B1` still mutated `store_backup()` (`v84` continues pinning `store_backup()`
+via `test_authd_store`). Re-anchored `v49b B1` to the `open(..., 0600)` and
+`fchmod(bfd, 0600)` sites in `store_backup_begin()` plus the post-close
+`fchmod(fd, 0600)` in `store_backup_step()` (no source change; `1,137`
+anchors, `1,078` mutations across `192` campaigns).

@@ -106,10 +106,15 @@ M = {
  # a store backup is written with the daemon's umask instead of the store's mode.
  # V4-59: the backup is now created 0600 BEFORE the copy and chmod'd after, so
  # the umask's mode needs both undone (a lone chmod removal is equivalent).
- "B1": (ST, [("    const int fd = open(dest_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);",
-              "    const int fd = open(dest_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666); /* MUTATION B1 */"),
-             ("    if (r == STORE_OK && fchmod(fd, 0600) != 0) {\n        r = STORE_ERR_IO;\n    }",
-              "    /* MUTATION B1: the backup keeps the umask's mode */")]),
+ # V4-403: V4-400 (F549) moved localapi.c's BACKUP path (authd_e2e) from
+ # store_backup() to store_backup_begin()/store_backup_step(), which tighten
+ # the mode in three places; v84 still pins store_backup() via test_authd_store.
+ "B1": (ST, [("    const int bfd = open(dest_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);",
+              "    const int bfd = open(dest_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666); /* MUTATION B1 */"),
+             ("    if (fchmod(bfd, 0600) != 0) {\n        (void)close(bfd);\n        backup_job_cleanup(job, 1);\n        return STORE_ERR_IO;\n    }",
+              "    /* MUTATION B1: store_backup_begin keeps the umask's mode */"),
+             ("    if (fchmod(fd, 0600) != 0 || fsync(fd) != 0) {",
+              "    if (fsync(fd) != 0) { /* MUTATION B1: store_backup_step keeps the umask's mode */")]),
 }
 path, edits = M[MID]
 f = REPO / path; s = f.read_text()
