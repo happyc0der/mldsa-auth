@@ -13,6 +13,8 @@ _Static_assert(OQS_SIG_ml_dsa_65_length_public_key == MLDSA_PUBLIC_KEY_BYTES, "M
 _Static_assert(OQS_SIG_ml_dsa_65_length_secret_key == MLDSA_SECRET_KEY_BYTES, "ML-DSA-65 sk size");
 _Static_assert(OQS_SIG_ml_dsa_65_length_signature == MLDSA_SIGNATURE_MAX_BYTES, "ML-DSA-65 sig size");
 
+static int ranges_overlap(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len);
+
 int mldsa_keypair_generate(mldsa_keypair_t *kp) {
     if (kp == NULL) {
         return -1;
@@ -47,6 +49,34 @@ int mldsa_keypair_generate(mldsa_keypair_t *kp) {
         return -1;
     }
 
+    kp->secret_key = secret_key;
+    return 0;
+}
+
+int mldsa_keypair_load(mldsa_keypair_t *kp,
+                       const uint8_t *pk, size_t pk_len,
+                       const uint8_t *sk, size_t sk_len) {
+    if (kp == NULL || pk == NULL || sk == NULL) {
+        return -1;
+    }
+    if (pk_len != MLDSA_PUBLIC_KEY_BYTES || sk_len != MLDSA_SECRET_KEY_BYTES) {
+        return -1;
+    }
+    if (ranges_overlap((const uint8_t *)kp, sizeof(*kp), pk, pk_len) ||
+        ranges_overlap((const uint8_t *)kp, sizeof(*kp), sk, sk_len) ||
+        ranges_overlap(pk, pk_len, sk, sk_len)) {
+        return -1;
+    }
+
+    memset(kp->public_key, 0, sizeof(kp->public_key));
+    kp->secret_key = NULL;
+
+    uint8_t *secret_key = secure_mem_alloc(MLDSA_SECRET_KEY_BYTES);
+    if (secret_key == NULL) {
+        return -1;
+    }
+    memcpy(kp->public_key, pk, MLDSA_PUBLIC_KEY_BYTES);
+    memcpy(secret_key, sk, MLDSA_SECRET_KEY_BYTES);
     kp->secret_key = secret_key;
     return 0;
 }

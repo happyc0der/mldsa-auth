@@ -706,7 +706,7 @@ static int raw_send_header(net_conn_t *c, uint32_t len) {
 
 /* A valid ClientHello from a throwaway initiator (alice -> bob). */
 static size_t valid_client_hello(uint8_t *out) {
-    handshake_ctx_t hs;
+    handshake_ctx_t hs = {0};
     size_t len = 0;
     if (handshake_initiator_init(&hs, ID_A, sizeof(ID_A), &g_kp_a, &g_cli_pins_ok, ID_B, sizeof(ID_B)) !=
             HANDSHAKE_OK ||
@@ -720,7 +720,7 @@ static size_t valid_client_hello(uint8_t *out) {
 /* Full initiator handshake + confirmation over c, driving the library
  * directly. Returns 0 on success with *s ACTIVE and confirmed. */
 static int raw_initiator(net_conn_t *c, session_t *s) {
-    handshake_ctx_t hs;
+    handshake_ctx_t hs = {0};
     size_t len = 0;
     size_t pt_len = 0;
     uint8_t pt[CONFIRM_INNER];
@@ -1039,8 +1039,8 @@ static void test_t6_t7_wrong_pins(void) {
 
 static void test_t8_confirmation_gate(void) {
     /* (a) in-process sessions over a socketpair */
-    handshake_ctx_t ini;
-    handshake_ctx_t res;
+    handshake_ctx_t ini = {0};
+    handshake_ctx_t res = {0};
     uint8_t ch[CLIENT_HELLO_MAX_ENCODED_LEN];
     uint8_t sh[SERVER_HELLO_MAX_ENCODED_LEN];
     uint8_t ca[CLIENT_AUTH_MAX_ENCODED_LEN];

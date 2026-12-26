@@ -70,9 +70,17 @@ const char *authd_cli_timeout_hint(const char *cmd)
  * passphrase file (read_pass). Only an internal failure is 1. Before V4-112
  * every one of these was 1, so a script could not tell a wrong --key from a
  * chain that did not verify. */
+static int g_key_errno = 0;
+
 static int key_failed(const char *prog, const char *sub, const char *ek, keyfile_status_t ks)
 {
-    (void)failed(prog, sub, ek, keyfile_status_name(ks));
+    const char *fault = cli_fault_for_keyfile(ks, g_key_errno);
+    if (fault != NULL) {
+        fprintf(stderr, "%s %s: failed: %s: %s [fault=%s]\n",
+                prog, sub, ek, keyfile_status_name(ks), fault);
+    } else {
+        (void)failed(prog, sub, ek, keyfile_status_name(ks));
+    }
     return (ks == KEYFILE_ERR_CRYPTO) ? EX_FAIL : EX_CONFIG;
 }
 
@@ -548,7 +556,9 @@ static int cmd_rewrap(int argc, char **argv, const char *prog)
         rc = failed(prog, "rewrap", in, "allocation-failed");
         goto done;
     }
+    errno = 0;
     const keyfile_status_t ko = keyfile_open(in, id, id_len, (const char *)pa, la, &kp, root);
+    g_key_errno = errno;
     if (ko != KEYFILE_OK) {
         rc = key_failed(prog, "rewrap", in, ko);
         goto done;
@@ -608,7 +618,12 @@ static int local_call(const char *prog, const char *sub, const char *sock,
     const localcli_status_t st = localcli_call(sock, cmd, args, authd_cli_timeout_ms(cmd),
                                                resp, sizeof resp, &len);
     if (st != LOCALCLI_OK) {
-        fprintf(stderr, "%s %s: %s: %s\n", prog, sub, sock, localcli_status_name(st));
+        if (st == LOCALCLI_ERR_CONNECT) {
+            fprintf(stderr, "%s %s: %s: %s [fault=%s]\n", prog, sub, sock,
+                    localcli_status_name(st), CLI_FAULT_CANNOT_CONNECT);
+        } else {
+            fprintf(stderr, "%s %s: %s: %s\n", prog, sub, sock, localcli_status_name(st));
+        }
         if (st == LOCALCLI_ERR_TIMEOUT && authd_cli_timeout_hint(cmd) != NULL) {
             fprintf(stderr, "%s %s: %s\n", prog, sub, authd_cli_timeout_hint(cmd));   /* F533 */
         } else if (st == LOCALCLI_ERR_TIMEOUT) {
@@ -1149,7 +1164,9 @@ static int cmd_audit_verify(int argc, char **argv, const char *prog)
         authd_secret_free(pass, pass_len);
         return failed(prog, "audit-verify", ek, "allocation-failed");
     }
+    errno = 0;
     const keyfile_status_t ks = keyfile_open(ek, id, id_len, (const char *)pass, pass_len, &kp, kek);
+    g_key_errno = errno;
     authd_secret_free(pass, pass_len);
     if (ks != KEYFILE_OK) {
         secure_mem_free(kek, STORE_KEK_BYTES);
@@ -1269,7 +1286,9 @@ static int cmd_pseudonym(int argc, char **argv, const char *prog)
         authd_secret_free(pass, pass_len);
         return failed(prog, "pseudonym", ek, "allocation-failed");
     }
+    errno = 0;
     const keyfile_status_t ks = keyfile_open(ek, id, id_len, (const char *)pass, pass_len, &kp, kek);
+    g_key_errno = errno;
     authd_secret_free(pass, pass_len);
     if (ks != KEYFILE_OK) {
         secure_mem_free(kek, STORE_KEK_BYTES);
@@ -1707,7 +1726,12 @@ static int cmd_list_paged(const char *prog, const char *sub, const char *sock,
         const localcli_status_t st = localcli_call(sock, cmd, args, authd_cli_timeout_ms(cmd),
                                                    resp, sizeof resp, &len);
         if (st != LOCALCLI_OK) {
-            fprintf(stderr, "%s %s: %s: %s\n", prog, sub, sock, localcli_status_name(st));
+            if (st == LOCALCLI_ERR_CONNECT) {
+                fprintf(stderr, "%s %s: %s: %s [fault=%s]\n", prog, sub, sock,
+                        localcli_status_name(st), CLI_FAULT_CANNOT_CONNECT);
+            } else {
+                fprintf(stderr, "%s %s: %s: %s\n", prog, sub, sock, localcli_status_name(st));
+            }
             return EX_FAIL;
         }
         char code[64];

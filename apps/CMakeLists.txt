@@ -7,7 +7,7 @@ add_library(mldsa_keys STATIC
 target_include_directories(mldsa_keys PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(mldsa_keys PUBLIC mldsa_core)
 target_compile_options(mldsa_keys PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
-target_compile_definitions(mldsa_keys PRIVATE ${MLDSA_HARDENING_DEFS})
+target_compile_definitions(mldsa_keys PRIVATE ${MLDSA_HARDENING_DEFS} MLDSA_INTERNAL_BARE_SIGN)
 target_link_options(mldsa_keys PUBLIC ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
 
 if(EMSCRIPTEN)
@@ -28,7 +28,7 @@ add_library(mldsa_demo STATIC
 target_include_directories(mldsa_demo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(mldsa_demo PUBLIC mldsa_keys mldsa_core)
 target_compile_options(mldsa_demo PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
-target_compile_definitions(mldsa_demo PRIVATE ${MLDSA_HARDENING_DEFS})
+target_compile_definitions(mldsa_demo PRIVATE ${MLDSA_HARDENING_DEFS} MLDSA_INTERNAL_BARE_SIGN)
 target_link_options(mldsa_demo PUBLIC ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
 
 add_executable(auth_server auth_server.c)

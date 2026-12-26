@@ -1684,6 +1684,23 @@ Common ones, and what they actually are:
   plus disk free space, backup age (> 36 h), and Certificate Transparency logs
   for your domain.
 
+### CLI failures & fault codes
+
+Since V4-401 (F451), `mldsa-authd`, `authd_admin`, and `authd_client` append a
+canonical `[fault=<code>]` suffix beside their existing status words so scripts
+and operators see the same fault token across all three tools:
+
+| Fault token | Existing tool words | Meaning and action |
+|---|---|---|
+| `[fault=missing-file]` | `cannot-open`, `io` (`ENOENT`) | Key or passphrase file does not exist; check the path |
+| `[fault=not-owned]` | `not-owned-by-this-user` | Passphrase file is owned by another uid; fix ownership or use `LoadCredentialEncrypted=` |
+| `[fault=unsafe-permissions]` | `unsafe-permissions` | Key or passphrase file has group/other bits set (or key is owned by another uid); run `chmod 0600` (or fix owner) |
+| `[fault=cannot-connect]` | `cannot-connect`, `cannot connect` | Socket missing, permission denied, or nothing listening; check `systemctl is-active mldsa-authd`, user, and `--socket`/`--port` |
+| `[fault=closed-before-server-hello]` | `failed at server-hello` | TCP/WebSocket connection closed before ServerHello; usually a stopped daemon or a dead SSH tunnel target (step 11) |
+| `[fault=decryption-failed]` | `decryption-failed` | Wrong passphrase for the sealed key envelope |
+| `[fault=bad-format]` | `bad-format`, `bad-kdf-params`, `decrypted-image-invalid` | Envelope header, KDF bounds, or decrypted image is malformed |
+| `[fault=id-mismatch]` | `id-mismatch` | Passphrase opened the envelope, but its embedded identity does not match `server_id`, `--server-id`, or `--handle` |
+
 ## What this deployment does not do
 
 - No HSM or TPM key custody: root on this host can read the server key from

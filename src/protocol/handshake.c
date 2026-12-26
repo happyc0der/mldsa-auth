@@ -30,6 +30,16 @@ _Static_assert(MLKEM_SHARED_SECRET_BYTES == KEX_SHARED_SECRET_BYTES,
 #define C2S_OFFSET 0u
 #define S2C_OFFSET KEX_SESSION_KEY_BYTES
 
+/* V4-401 (F148): dual-word address-bound sentinel marking a live context
+ * (including unwiped FAILED contexts, which still own secure_mem storage). */
+#define HANDSHAKE_LIVE_MAGIC1 UINT64_C(0x6d6c6473614c4956) /* "mldsaLIV" */
+#define HANDSHAKE_LIVE_MAGIC2 UINT64_C(0x9e3779b97f4a7c15)
+
+static int ctx_is_live(const handshake_ctx_t *ctx) {
+    return ctx->live_magic == HANDSHAKE_LIVE_MAGIC1 &&
+           ctx->live_self == ((uintptr_t)HANDSHAKE_LIVE_MAGIC2 ^ (uintptr_t)ctx);
+}
+
 /* ============================================================================
  * Pending-handshake ledger
  * ========================================================================= */
@@ -526,6 +536,8 @@ static handshake_status_t init_common(handshake_ctx_t *ctx, handshake_role_t rol
     ctx->lookup_fn = lookup_fn;
     ctx->lookup_ctx = lookup_ctx;
     ctx->state = HANDSHAKE_STATE_NEW;
+    ctx->live_magic = HANDSHAKE_LIVE_MAGIC1;
+    ctx->live_self = (uintptr_t)HANDSHAKE_LIVE_MAGIC2 ^ (uintptr_t)ctx;
     return HANDSHAKE_OK;
 }
 
@@ -540,6 +552,9 @@ handshake_status_t handshake_initiator_init(handshake_ctx_t *ctx,
                                             const uint8_t *peer_id, size_t peer_id_len) {
     if (ctx == NULL) {
         return HANDSHAKE_ERR_INVALID_ARG;
+    }
+    if (ctx_is_live(ctx)) {
+        return HANDSHAKE_ERR_UNEXPECTED_STATE;
     }
     if (local_id == NULL || !id_len_valid(local_id_len) || local_keypair == NULL ||
         local_keypair->secret_key == NULL || keystore == NULL || peer_id == NULL ||
@@ -569,6 +584,9 @@ static handshake_status_t responder_init_impl(handshake_ctx_t *ctx,
                                               handshake_pending_store_t *pending) {
     if (ctx == NULL) {
         return HANDSHAKE_ERR_INVALID_ARG;
+    }
+    if (ctx_is_live(ctx)) {
+        return HANDSHAKE_ERR_UNEXPECTED_STATE;
     }
     /* EXACTLY one resolver. Neither is API misuse, and so is both: a context
      * carrying two answers has no defined precedence, and inventing one here

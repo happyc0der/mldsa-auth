@@ -51,7 +51,7 @@ system, which decides who may enroll.
 2. [The threat model](../v4/threat-model.md) and [the audit
    register](../v4/audit.md). 925 findings (F0–F925), with severity, evidence and
    disposition; no F16 was ever assigned. The open ones are listed below.
-3. The two specifications. The deployment spec's §20 lists 215 errata, each
+3. The two specifications. The deployment spec's §20 lists 216 errata, each
    citing the finding that forced it.
 4. [REPRODUCE.md](REPRODUCE.md): how to re-run every result, and where CI
    and the nightly run them on Linux.
@@ -62,7 +62,7 @@ system, which decides who may enroll.
 
 - **Tests** are named checks, not exit codes. The suite is 70 tests with the
   browser client, run under ASan and UBSan on Linux and macOS in CI.
-- **Mutations**: 1072 committed defects in 191 campaigns, each of which must be
+- **Mutations**: 1078 committed defects in 192 campaigns, each of which must be
   caught *by a named check*. The nightly runs all of them. Since V4-14a a
   mutation the compiler refuses no longer counts as caught unless the
   compiler is the check; that change found two properties no test had been
@@ -96,20 +96,18 @@ page said only F91 until V4-38, F120):
 | F15 | Info | v1's x86_64 performance target was never measured on x86_64, and v1's code is gone, so it cannot be |
 | F17 | Med | Req 4.9 (no secret-dependent control flow) is partly pinned: since V4-15b a gate fails if a constant-time comparison site stops using one, but nothing measures timing. Req 4.8, its other half, closed in V4-11. Since V4-65 one path is measured, §7.3's decoy flow (`bench_decoy`), and it found F135 |
 
-Seven more are open in the register, each with its reasons there. This list
+Five more are open in the register, each with its reasons there. This list
 was missing all of them until V4-266, and since V4-268
 `tools/audit/check_claim_map.py` fails if a row the register marks OPEN has
 no row here:
 
 | Finding | Severity | In one line |
 |---|---|---|
-| F892 | Med | The identity key signs a bare 32-byte digest under an empty ML-DSA context, and `mldsa_sign` is exported: a program of the owner's that also signs a peer's challenges with that key signs handshakes for whoever asks. Nothing in the daemon does. Since V4-379 [docs/library.md](../library.md) states the rule (the identity key signs handshakes and nothing else). Since V4-380 `mldsa_sign_ctx` and `mldsa_verify_ctx` are the functions for a program's own signatures, and neither kind of signature is accepted as the other. The owner's: whether the handshake's own signature takes a context, which changes the wire |
-| F893 | Info | What the library does not do for a linking program (plain exported names, CMake targets, no version macro, silent `RLIMIT_MEMLOCK` failure, etc.) is recorded in [docs/library.md](../library.md); symbol prefix, version number, and liboqs external-project packaging remain owner choices |
+| F892 | Med | The identity key signs a bare 32-byte digest under an empty ML-DSA context, and `mldsa_sign` is exported. V4-380 added `mldsa_sign_ctx`/`mldsa_verify_ctx`; V4-401 (Option A) deprecates bare `mldsa_sign`/`mldsa_verify` for external callers (`MLDSA_INTERNAL_BARE_SIGN`) and migrates consumers. Wire-level FIPS 204 context on handshake/`ROTATE` deferred to v3 |
+| F893 | Info | Non-breaking packaging items implemented in V4-401 (`MLDSA_ISOLATE_LIBOQS`, `mldsa_version.h`, `secure_mem_info.c`, `mldsa_keypair_load()`, `include/mldsa/*.h`, prefixed sanitizer options, gated link flags); only the breaking v3 C symbol rename remains open |
 | F151 | Low | Lookups that overrun F135's time floor (10 µs since V4-85) are mitigated in V4-400 (cached `stmt_lookup_active` + 64 MiB demand-allocated `PRAGMA cache_size`): `bench_decoy` (`n=4000`) measures `1.04 µs` real vs `0.79 µs` unknown/revoked, `31 / 17 / 20` overruns at 10 µs (`max \|t\| = 6.47` in-process, `1.34` end-to-end); stays open for residual OS-scheduler tail overruns |
 | F152 | Info | ML-DSA verify time depends slightly on the public key (~40 ns in process; not distinguishable end to end); public-key data, not secret |
-| F148 | Info | `handshake_*_init` on a context still in use returns OK and orphans its secrets; the header requires fresh or wiped storage and every in-tree caller complies |
-| F435 | Low | A failed allocation in liboqs's SHA-3 exits the daemon; the runbook names its line since V4-306; nothing in this code can catch it |
-| F451 | Low | The three tools word the same faults differently; recommended: one word per fault. `authd_client` exits 3 for an unusable key since V4-312 |
+| F435 | Low | A failed allocation in liboqs's SHA-3 exits the daemon; `OQS_SHA3_set_callbacks`, `OQS_SHA3_x4_set_callbacks`, and `OQS_randombytes` cannot eliminate `OQS_EXIT_IF_NULLPTR` without replacing SHA-3/RNG; the runbook names its line since V4-306 |
 
 The other four were closed in V4-14d. **F95** and **F96** were wording:
 Req 3 now states its one exception (secret hashes are found by SQLite
@@ -250,7 +248,7 @@ V4-24b took two gates:
   intent. A new CTest, `ubsan_aborts`, needs a planted signed overflow to
   stop the process: what the compiler did, not only what it was told. Four
   hand controls showed both failing.
-- **P2:** every heap secret's allocation site, 40 of them, is pinned to
+- **P2:** every heap secret's allocation site, 41 of them, is pinned to
   libsodium's guarded memory (`secure_mem_sites`). Campaign v69 shows a key
   moved to `malloc` caught by name.
 

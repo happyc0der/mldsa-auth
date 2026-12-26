@@ -88,8 +88,8 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
     fuzz_common_init();
     const fuzz_identities_t *ids = fuzz_identities();
     handshake_pending_store_t store;
-    handshake_ctx_t ini;
-    handshake_ctx_t res;
+    handshake_ctx_t ini = {0};
+    handshake_ctx_t res = {0};
     session_t si;
     session_t sr;
     uint8_t ch[CLIENT_HELLO_MAX_ENCODED_LEN];

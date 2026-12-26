@@ -11,6 +11,7 @@
 
 #include <sodium.h>
 
+#include "mldsa/mldsa.h"
 #include "aead.h"
 #include "handshake.h"
 #include "kex.h"
@@ -90,14 +91,15 @@ int main() {
     sodium_memzero(ss1, sizeof ss1);
     sodium_memzero(ss2, sizeof ss2);
 
-    // mldsa_wrap.h
+    // mldsa_wrap.h (domain-separated application signatures; bare mldsa_sign/verify are deprecated for external callers)
+    static const std::uint8_t sig_ctx[] = "example.org/cxx-headers/v1";
     mldsa_keypair_t id{};
     static std::uint8_t sig[MLDSA_SIGNATURE_MAX_BYTES];
     std::size_t sig_len = 0;
     check(mldsa_keypair_generate(&id) == 0, "mldsa_wrap.h: an ML-DSA-65 key pair");
-    check(mldsa_sign(sig, &sig_len, msg, sizeof msg, &id) == 0 &&
-              mldsa_verify(msg, sizeof msg, sig, sig_len, id.public_key) == 0,
-          "mldsa_wrap.h: a signature made and verified");
+    check(mldsa_sign_ctx(sig, &sig_len, msg, sizeof msg, sig_ctx, sizeof sig_ctx - 1u, &id) == 0 &&
+              mldsa_verify_ctx(msg, sizeof msg, sig, sig_len, sig_ctx, sizeof sig_ctx - 1u, id.public_key) == 0,
+          "mldsa_wrap.h: a context-separated signature made and verified");
 
     // transcript.h
     check(transcript_server_hello_unsigned_len(1) > 0, "transcript.h: the unsigned ServerHello has a length");
@@ -112,6 +114,11 @@ int main() {
               handshake_pending_active_count(&g_store) == 0,
           "handshake.h: a new pending store is empty");
     handshake_pending_store_wipe(&g_store);
+
+    // mldsa/mldsa.h umbrella forwarding check (V4-401, F893)
+    check(mldsa_version_string() != nullptr && std::strcmp(mldsa_version_string(), MLDSA_AUTH_VERSION_STRING) == 0,
+          "mldsa/mldsa.h: version forwarding header works");
+    check(secure_mem_page_bytes() >= 4096u, "mldsa/mldsa.h: secure_mem_page_bytes forwarded");
 
     // session.h
     session_t s{};

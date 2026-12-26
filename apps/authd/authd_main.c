@@ -30,6 +30,7 @@
 #include "sdnotify.h"
 #include "authd_log.h"
 #include "authd_secret.h"
+#include "cli_fault.h"
 #include "conn_io.h"
 #include "evloop.h"
 #include "fdlimit.h"
@@ -330,15 +331,31 @@ int main(int argc, char **argv)
                 return 3;
             }
         }
+        errno = 0;
         const authd_secret_status_t probe_pass = authd_secret_probe(cfg.key_passphrase_file);
+        const int probe_pass_err = errno;
         if (probe_pass != AUTHD_SECRET_OK) {
-            authd_log_say("mldsa-authd: passphrase file %s: %s\n", cfg.key_passphrase_file,
-                    authd_secret_status_name(probe_pass));
+            const char *fault = cli_fault_for_secret(probe_pass, probe_pass_err);
+            if (fault != NULL) {
+                authd_log_say("mldsa-authd: passphrase file %s: %s [fault=%s]\n",
+                        cfg.key_passphrase_file, authd_secret_status_name(probe_pass), fault);
+            } else {
+                authd_log_say("mldsa-authd: passphrase file %s: %s\n", cfg.key_passphrase_file,
+                        authd_secret_status_name(probe_pass));
+            }
             return 3;
         }
+        errno = 0;
         const keyfile_status_t probe_key = keyfile_probe(cfg.key_path);
+        const int probe_key_err = errno;
         if (probe_key != KEYFILE_OK) {
-            authd_log_say("mldsa-authd: %s: %s\n", cfg.key_path, keyfile_status_name(probe_key));
+            const char *fault = cli_fault_for_keyfile(probe_key, probe_key_err);
+            if (fault != NULL) {
+                authd_log_say("mldsa-authd: %s: %s [fault=%s]\n",
+                        cfg.key_path, keyfile_status_name(probe_key), fault);
+            } else {
+                authd_log_say("mldsa-authd: %s: %s\n", cfg.key_path, keyfile_status_name(probe_key));
+            }
             return 3;
         }
         /* F420, F338: valid, but worth saying. One function for both forms
@@ -424,10 +441,16 @@ int main(int argc, char **argv)
     {
         size_t pass_len = 0;
         uint8_t *pass = NULL;
+        errno = 0;
         const authd_secret_status_t ps = authd_secret_read(cfg.key_passphrase_file, &pass, &pass_len);
+        const int ps_err = errno;
         if (ps != AUTHD_SECRET_OK) {
             authd_log_say("mldsa-authd: passphrase file %s: %s\n",
                     cfg.key_passphrase_file, authd_secret_status_name(ps));
+            const char *fault = cli_fault_for_secret(ps, ps_err);
+            if (fault != NULL) {
+                authd_log_say("mldsa-authd: [fault=%s]\n", fault);
+            }
             secure_mem_free(kek, STORE_KEK_BYTES);
             free(slots); free(conns);
             /* F126 (V4-61): a file the configuration names that cannot be
@@ -436,11 +459,17 @@ int main(int argc, char **argv)
              * the server key's, below. */
             return (ps == AUTHD_SECRET_ERR_CRYPTO) ? 1 : 3;
         }
+        errno = 0;
         const keyfile_status_t ks = keyfile_open(cfg.key_path, cfg.server_id, cfg.server_id_len,
                                                  (const char *)pass, pass_len, &server_kp, kek);
         authd_secret_free(pass, pass_len);
+        const int ks_err = errno;
         if (ks != KEYFILE_OK) {
             authd_log_say("mldsa-authd: %s: %s\n", cfg.key_path, keyfile_status_name(ks));
+            const char *fault = cli_fault_for_keyfile(ks, ks_err);
+            if (fault != NULL) {
+                authd_log_say("mldsa-authd: [fault=%s]\n", fault);
+            }
             secure_mem_free(kek, STORE_KEK_BYTES);
             free(slots); free(conns);
             /* F126: missing, unsafe, malformed, or not opened by the configured

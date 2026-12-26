@@ -1,4 +1,4 @@
-# mldsa-authd — deployment specification (v1.143, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397/V4-398/V4-399/V4-400)
+# mldsa-authd — deployment specification (v1.144, V4-3 + V4-10c/V4-11/V4-12/V4-13a/V4-13b/V4-13c/V4-13d/V4-14c/V4-14d/V4-15a/V4-20/V4-25/V4-26/V4-58/V4-60/V4-61/V4-62/V4-67/V4-68/V4-72/V4-76/V4-78/V4-79/V4-80/V4-81/V4-82/V4-83/V4-84/V4-85/V4-88/V4-89/V4-93/V4-94/V4-99/V4-102/V4-104/V4-108/V4-109/V4-111/V4-112/V4-114/V4-115/V4-118/V4-120/V4-121/V4-123/V4-124/V4-126/V4-127/V4-136/V4-137/V4-138/V4-140 errata/V4-143/V4-151/V4-161/V4-163/V4-167/V4-168/V4-198/V4-205/V4-217/V4-220/V4-221/V4-223/V4-224/V4-226/V4-227/V4-238/V4-239/V4-242/V4-251/V4-254/V4-259/V4-260/V4-262/V4-263/V4-265/V4-266/V4-269/V4-272/V4-278/V4-279/V4-281/V4-282/V4-284/V4-285/V4-287/V4-288/V4-299/V4-300/V4-303/V4-305/V4-306/V4-308/V4-309/V4-312/V4-315/V4-317/V4-318/V4-320/V4-321/V4-322/V4-323/V4-324/V4-326/V4-327/V4-329/V4-330/V4-339/V4-341/V4-342/V4-344/V4-345/V4-347/V4-348/V4-349/V4-350/V4-352/V4-353/V4-355/V4-356/V4-361/V4-362/V4-363/V4-364/V4-365/V4-366/V4-370/V4-371/V4-372/V4-373/V4-374/V4-375/V4-377/V4-380/V4-384/V4-385/V4-389/V4-391/V4-394/V4-396/V4-397/V4-398/V4-399/V4-400/V4-401)
 
 ## 0. Status and relationship to the protocol specification
 
@@ -1467,7 +1467,15 @@ failure inside the tool; for `rewrap` 1 is a passphrase-policy refusal, an
 existing `--out`, or an internal failure. It is never a `--key`, a `--server-pub` or a
 passphrase file that could not be used. A socket path or a port with no
 daemon behind it is 1: the tool cannot tell a mistyped address from a daemon
-that is down.
+that is down. Since erratum 216 (V4-401, F451), `mldsa-authd`, `authd_admin`,
+and `authd_client` append canonical `[fault=<code>]` tokens (`missing-file`,
+`not-owned`, `unsafe-permissions`, `cannot-connect`,
+`closed-before-server-hello`, `decryption-failed`, `bad-format`, `id-mismatch`)
+beside their existing status words (defined in stdio-free
+`apps/authd/cli_fault.h`). When `authd_client` receives `FRAME_EOF` while
+awaiting `ServerHello`, it prints a follow-up line noting the connection
+closed before ServerHello (stopped daemon or dead SSH tunnel target) with
+`[fault=closed-before-server-hello]`.
 
 `authd_admin`'s socket commands name two waits apart (errata 149, 150).
 `daemon-busy`: the daemon did not take the connection before the wait ended,
@@ -3260,3 +3268,9 @@ From the defensive review of the reference site:
 |---|---|---|---|
 | 214 | 8, 9 | `BACKUP` in the daemon now copies incrementally across event-loop turns using SQLite's online backup API (`store_backup_begin`/`step`/`abort`, 64 pages per turn), pre-creating `dest_path` (`O_CREAT \| O_EXCL \| O_NOFOLLOW`, `0600`), verifying `st_dev`/`st_ino`, setting `PRAGMA journal_mode=OFF` during copy and `PRAGMA journal_mode=DELETE` after `sqlite3_backup_finish`, fsyncing the file and parent directory (obeying `F636`), answering `ERR code=busy` to concurrent `BACKUP`, and aborting/unlinking on peer disconnect or slot close. `store_backup()` (`VACUUM INTO`) remains unchanged for CLI and unit-test callers | Eliminates event-loop blocking during store backups so site and admin requests keep being served and `WATCHDOG=1` ticks between turns (F549) |
 | 215 | 10.3, 17 | Added `recovery_fail_floor_ms` (default `250`, `0` or `50..5000`). Outside `h_recovery_use()`, when `RECOVERY-USE` executes KDF work (`recovery_kdf_calls` increased) and the reply completes faster than the floor, the loop holds the slot's outbound reply until `t0_ms + recovery_fail_floor_ms` without blocking other connections, skipping the paced slot in `poll()` until due so a disconnected peer cannot busy-spin on `POLLHUP` | Closes the sub-millisecond timing distinction between unknown/no-code and active-user recovery refusals without blocking the event loop or issuing fake durable writes (F156) |
+
+### Revision v1.144 (V4-401)
+
+| # | § | Change | Why |
+|---|---|---|---|
+| 216 | 13 | Added stdio-free `apps/authd/cli_fault.h` emitting canonical `[fault=<code>]` tokens (`missing-file`, `not-owned`, `unsafe-permissions`, `cannot-connect`, `closed-before-server-hello`, `decryption-failed`, `bad-format`, `id-mismatch`) alongside existing error text in `mldsa-authd`, `authd_admin`, and `authd_client`; on `FRAME_EOF` at `server-hello`, `authd_client` prints an explicit stopped-daemon / dead-SSH-tunnel hint with `[fault=closed-before-server-hello]`; `deploy/RUNBOOK.md` adds the fault-code table | Gives scripts and operators one consistent fault vocabulary across all three tools without breaking existing status strings or anchors (F451) |

@@ -21,6 +21,7 @@ src/protocol/handshake.c|ctx->ss_kem = secure_mem_alloc(MLKEM_SHARED_SECRET_BYTE
 src/protocol/handshake.c|shared = secure_mem_alloc(KEX_SHARED_SECRET_BYTES);
 src/protocol/handshake.c|keys = secure_mem_alloc(SESSION_KEYS_LEN);
 src/crypto/mldsa_wrap.c|uint8_t *secret_key = secure_mem_alloc(MLDSA_SECRET_KEY_BYTES);
+src/crypto/mldsa_wrap.c|uint8_t *secret_key = secure_mem_alloc(MLDSA_SECRET_KEY_BYTES);
 src/crypto/kex.c|uint8_t *sk = secure_mem_alloc(KEX_PRIVATE_KEY_BYTES);
 src/crypto/mlkem_wrap.c|uint8_t *secret_key = secure_mem_alloc(MLKEM_SECRET_KEY_BYTES);
 apps/authd/cli_prompt.c|uint8_t *buf = secure_mem_alloc(cap);

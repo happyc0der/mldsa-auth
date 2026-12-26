@@ -125,7 +125,7 @@ echo "PASS: CONSUMER: no test of this project is registered in the other project
 # A copy of what the second project reads, so the tree itself is never edited.
 T="$WORK/tree"
 mkdir -p "$T" || fail "cannot make $T"
-for d in CMakeLists.txt cmake src apps bench tests deploy; do
+for d in CMakeLists.txt cmake include src apps bench tests deploy; do
     cp -R "$REPO/$d" "$T/" || fail "cannot copy $d"
 done
 
@@ -141,7 +141,7 @@ cmake --build "$B" -j "$JOBS" --target consumer_c > "$WORK/c1-c.log" 2>&1 \
 if cmake --build "$B" -j "$JOBS" --target consumer_cxx > "$WORK/c1-cxx.log" 2>&1; then
     fail "control 1: the C++ program still links against a handshake.h with no extern \"C\""
 fi
-grep -q 'undefined' "$WORK/c1-cxx.log" || { tail -30 "$WORK/c1-cxx.log" | sed 's/^/    | /'; fail "control 1: the C++ build failed, but not at the link"; }
+grep -Eq 'undefined|symbol\(s\) not found' "$WORK/c1-cxx.log" || { tail -30 "$WORK/c1-cxx.log" | sed 's/^/    | /'; fail "control 1: the C++ build failed, but not at the link"; }
 echo "PASS: CONSUMER: control: without extern \"C\" in handshake.h the C program builds and the C++ program does not link"
 
 # Control 2: the daemon and the benchmarks asked for too. bench/ compiles a

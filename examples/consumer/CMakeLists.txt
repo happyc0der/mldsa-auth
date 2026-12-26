@@ -20,9 +20,13 @@ endif()
 set(MLDSA_AUTH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.." CACHE PATH "the mldsa-auth source tree")
 add_subdirectory("${MLDSA_AUTH_DIR}" mldsa-auth EXCLUDE_FROM_ALL)
 
+# V4-401 (F893 (b)): prove that a consumer target named `common` does not
+# collide with liboqs's internal targets when embedded as a subproject.
+add_library(common STATIC dummy_common.c)
+
 # The same protocol run, once from C and once from C++.
 add_executable(consumer_c handshake.c)
-target_link_libraries(consumer_c PRIVATE mldsa::core)
+target_link_libraries(consumer_c PRIVATE mldsa::core common)
 
 add_executable(consumer_cxx handshake.cpp)
 target_link_libraries(consumer_cxx PRIVATE mldsa::core)

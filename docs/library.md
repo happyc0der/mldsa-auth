@@ -61,34 +61,41 @@ What you need to know about that build:
 - **Build type.** The library is compiled with your project's build type. An
   unoptimised build is several times slower and needs four times the stack
   (section 7).
-- **Target names.** The build defines targets named `mldsa_core`, `sodium`
-  and `libsodium_ext`, and liboqs defines its own: `oqs`, `oqs-internal`,
-  `common`, `internal`, `uninstall`, and one per algorithm implementation
-  (`ml_dsa_65_ref` and the like). A project that already has a target by
-  one of those names -- `common` and `uninstall` are not rare -- cannot add
-  this one as it stands.
+- **Target names.** When added as a subproject without tests
+  (`MLDSA_ISOLATE_LIBOQS=ON`, the default when `NOT MLDSA_IS_TOP_LEVEL AND NOT
+  MLDSA_BUILD_TESTS`), liboqs is built out-of-band via `ExternalProject_Add`
+  and imported as `mldsa_oqs`: its internal CMake targets (`common`,
+  `internal`, `uninstall`, and per-algorithm targets) and `install()` rules do
+  not enter your build. Top-level and test builds keep `FetchContent` verbatim.
 - **Shared objects and Python.** The static archives hold
   position-independent code, so the library can be linked into a shared
   object: a Python extension module written in C or C++ (CPython's API,
   pybind11, cffi), or a plugin. `examples/consumer/shared.c` is one, loaded
   with `dlopen`. No Python binding is shipped.
+- **Version.** `mldsa_version.h` (or `include/mldsa/version.h`) defines
+  `MLDSA_AUTH_VERSION_MAJOR` / `MINOR` / `PATCH` / `NUM` / `STRING` (`2.1.0`,
+  `20100`) and declares `const char *mldsa_version_string(void)`.
 - **Symbols.** The library's functions have plain names (`handshake_...`,
   `session_...`, `kex_...`, `aead_...`, `keystore_...`, `mldsa_...`,
   `mlkem_...`, `secure_mem_...`, `wire_int_...`, `encode_...`,
   `decode_...`, `transcript_...`). They are not prefixed, so they can
   collide with another library's in the same program. So can its macros
   (`MSG_TYPE_CLIENT_HELLO`, `CLIENT_HELLO_MAX_ENCODED_LEN` and the like).
-- **Header names.** `mldsa::core` puts three directories on your include
-  path, and the headers in them are called `handshake.h`, `session.h`,
-  `keystore.h`, `transcript.h`, `aead.h`, `kex.h`, `mldsa_wrap.h`,
-  `mlkem_wrap.h`, `secure_mem.h` and `wire_int.h`. They include each other
-  by those names, so a `kex.h` or a `session.h` of your own that comes
-  earlier on the path breaks the library's headers, not only yours.
-- **Link flags.** Your program's link line gains the project's hardening
-  flags where the linker has them: `-Wl,-z,relro -Wl,-z,now
-  -Wl,-z,noexecstack`. In a sanitizer build of this project
-  (`ENABLE_ASAN`, `ENABLE_UBSAN`: plain names, and the same cache entries
-  as options of yours by those names) it gains the sanitizer's too.
+  Renaming all exported symbols is deferred to Protocol v3 (F893).
+- **Header names.** `mldsa::core` puts `include/` on your include path so new
+  code can include namespaced forwarding headers (`<mldsa/mldsa.h>`,
+  `<mldsa/handshake.h>`, `<mldsa/version.h>`, ...). The three `src/`
+  directories remain on the path for compatibility with legacy
+  `#include "handshake.h"` callers; they include each other by those plain
+  names, so a `kex.h` or a `session.h` of your own that comes earlier on the
+  path can shadow them.
+- **Sanitizer options and link flags.** Prefixed options `MLDSA_ENABLE_ASAN`
+  and `MLDSA_ENABLE_UBSAN` default from `ENABLE_ASAN`/`ENABLE_UBSAN` only when
+  this project is top-level (avoiding option collisions in parent builds).
+  Exporting ELF link hardening flags (`-Wl,-z,relro -Wl,-z,now
+  -Wl,-z,noexecstack`) from `mldsa_core` is gated on
+  `MLDSA_EXPORT_HARDENING_LINK_FLAGS`, ON when top-level and OFF when embedded
+  (F893).
 - **One libsodium.** The library is built against the libsodium it
   fetched, 1.0.22, statically. Do not also link the system's: with a
   system `libsodium.so` earlier on the link line the program links, runs,
@@ -146,10 +153,16 @@ every handshake with `HANDSHAKE_ERR_RESOURCE_EXHAUSTED`.
 does it for you.
 
 `handshake_ctx_wipe` needs a context that an init function, an earlier
-wipe, or a `memset` to zero has written. On one that was only declared it
-would free whatever the stack held. The same goes for `mldsa_keypair_free`
-and the other `_free` and `_wipe` functions: zero a struct when you declare
-it, and every one of them is then safe to call on it at any time.
+wipe, or a `memset` to zero has written. Zero fresh storage when you declare
+it (`handshake_ctx_t ctx = {0};` in C, `handshake_ctx_t ctx{};` in C++):
+since V4-401 (F148), `handshake_ctx_t` carries a dual-word address-bound
+live sentinel (`live_magic`, `live_self`), and calling `handshake_*_init` on
+an already-live (including unwiped `FAILED`) context returns
+`HANDSHAKE_ERR_UNEXPECTED_STATE` without modifying it. Uninitialized stack
+bytes risk a false live match and MSan/Valgrind warnings. The same goes for
+`mldsa_keypair_free` and the other `_free` and `_wipe` functions: zero a
+struct when you declare it, and every one of them is then safe to call on it
+at any time.
 
 Free a key pair before you generate into the same struct again
 (`mldsa_keypair_generate`, `kex_keypair_generate`,
@@ -160,12 +173,13 @@ Pointers you pass in are borrowed: the identity key pair, the keystore or
 lookup callback, and the pending store must outlive every context that was
 initialized with them.
 
-To load an identity key you stored yourself, fill a `mldsa_keypair_t` by
-hand: copy the 1952-byte public key into `public_key`, get 4032 bytes from
-`secure_mem_alloc`, copy the secret key into them, and wipe the buffer it
-came from with `secure_mem_wipe`. How the secret key is stored at rest is
-yours to design; `apps/authd/keyfile.c` is how the daemon's client does it
-(a passphrase, Argon2id, an authenticated envelope).
+To load an identity key you stored yourself, call `mldsa_keypair_load(&kp,
+pk, pk_len, sk, sk_len)` (since V4-401, F893). It rejects NULL pointers,
+wrong lengths, and overlapping buffers, allocates `kp->secret_key` via
+`secure_mem_alloc()`, and copies both halves into `*kp`. Wipe the caller's
+source buffer afterwards with `secure_mem_wipe`. How the secret key is stored
+at rest is yours to design; `apps/authd/keyfile.c` is how the daemon's client
+does it (a passphrase, Argon2id, an authenticated envelope).
 
 ## 5. The pending store
 
@@ -210,8 +224,10 @@ Three rules that the API cannot enforce for you:
   this challenge" login is the usual one -- then whoever can ask for such a
   signature can ask for the one a handshake needs, and complete a handshake
   in your name without ever holding your key (audit finding F892, with a
-  program that does it). `mldsa_sign` is exported because the handshake
-  needs it; do not point it at an identity key. If your program needs
+  program that does it). `mldsa_sign` and `mldsa_verify` are exported because
+  the handshake needs them, and since V4-401 they carry a deprecation warning
+  for external callers (internal targets define `MLDSA_INTERNAL_BARE_SIGN`);
+  do not point them at an identity key. If your program needs
   signatures for something else, use `mldsa_sign_ctx` and
   `mldsa_verify_ctx` (since V4-380). They sign under a *context string* you
   choose, 1 to 255 bytes that name the purpose
@@ -251,14 +267,18 @@ Three rules that the API cannot enforce for you:
   96 KiB of stack in an optimised build, and between 320 and 384 KiB in an
   unoptimised one. Give such a thread 1 MiB; the default thread stack on
   Linux (8 MiB) is ample, a small custom or embedded stack is not.
-- **Sizes.** `handshake_ctx_t` 3,984 bytes; `keystore_t` 64,552;
+- **Sizes.** `handshake_ctx_t` 4,000 bytes (was 3,984 before V4-401's live
+  sentinel); `keystore_t` 64,552;
   `handshake_pending_store_t` 18,480; `session_t` 128. Messages:
   ClientHello at most 1,330 bytes, ServerHello 4,545, ClientAuth 3,328;
   a record at most 65,561.
 - **Locked memory.** Secret memory is locked into RAM where the process's
   limit allows (`RLIMIT_MEMLOCK`). If the limit is too low the lock fails
   silently and the memory can be swapped. It still has guard pages and is
-  still wiped when freed. A server should raise the limit or disable swap.
+  still wiped when freed. Call `secure_mem_page_bytes()` and
+  `secure_mem_mlock_check(need_bytes, &limit_out)` (since V4-401, F893, in
+  `src/util/secure_mem_info.c`) to inspect the host page size and soft limit
+  before allocating. A server should raise the limit or disable swap.
 - **The clock.** Handshake expiry and session age use a monotonic clock
   that, on Linux, does not advance while the machine is suspended. If your
   program can be suspended and must count that time, pass a clock function

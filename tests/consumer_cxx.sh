@@ -65,7 +65,7 @@ echo "PASS: CONSUMER-CXX: the C++ program completes a handshake, reads the peer'
 HDR="$REPO/tests/consumer_cxx_headers.cpp"
 [ -f "$HDR" ] || { echo "FAIL: CONSUMER-CXX: $HDR is missing"; exit 1; }
 if ! "$CXX" -std=c++17 -Wall -Wextra -Werror -g "$@" \
-        -I "$REPO/src/crypto" -I "$REPO/src/protocol" -I "$REPO/src/util" -I "$SODIUM_INC" \
+        -I "$REPO/include" -I "$REPO/src/crypto" -I "$REPO/src/protocol" -I "$REPO/src/util" -I "$SODIUM_INC" \
         -o "$BIN/consumer_cxx_headers" "$HDR" "$CORE" "$OQS" "$SODIUM" > "$WORK/build-headers.log" 2>&1; then
     sed -n '1,40p' "$WORK/build-headers.log"
     echo "FAIL: CONSUMER-CXX: a C++17 program that calls a function from each of the ten headers did not compile and link"

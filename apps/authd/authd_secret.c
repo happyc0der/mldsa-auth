@@ -1,5 +1,6 @@
 #include "authd_secret.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -30,9 +31,11 @@ const char *authd_secret_status_name(authd_secret_status_t st)
 
 void authd_secret_free(uint8_t *p, size_t len)
 {
+    const int saved = errno;
     if (p != NULL) {
         secure_mem_free(p, len);
     }
+    errno = saved;
 }
 
 /* Is path a file DIRECTLY inside creds_dir? Textual on purpose: the caller

@@ -2,6 +2,7 @@
 #define MLDSA_AUTH_UTIL_SECURE_MEM_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* V4-379: these are C functions. Without this a C++ program that includes
  * the header compiles and then fails at the link, looking for names C++
@@ -40,6 +41,17 @@ void secure_mem_wipe(void *ptr, size_t len);
  * secure_mem_wipe, but sodium_free() tracks and zeroes the allocation's
  * actual size internally regardless. */
 void secure_mem_free(void *ptr, size_t len);
+
+/* Returns the host memory page size in bytes (V4-401, F893). Implemented in
+ * src/util/secure_mem_info.c so test allocators that replace secure_mem.c
+ * (tests/counting_secure_mem.c) do not collide with these helpers. */
+size_t secure_mem_page_bytes(void);
+
+/* Checks whether RLIMIT_MEMLOCK is sufficient for `need_bytes` (V4-401, F893).
+ * Writes the current soft limit to *limit_out when non-NULL (UINT64_MAX for
+ * RLIM_INFINITY, 0 on error/unsupported). Returns 1 if sufficient (or
+ * unlimited), 0 if insufficient, -1 on error or unsupported platform. */
+int secure_mem_mlock_check(size_t need_bytes, uint64_t *limit_out);
 
 #ifdef __cplusplus
 } /* extern "C" */

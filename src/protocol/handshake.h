@@ -391,11 +391,23 @@ typedef struct {
 
     uint8_t *session_keys; /* secure_mem, 2*KEX_SESSION_KEY_BYTES: [c2s | s2c] */
     bool keys_committed;
+
+    /* V4-401 (F148): dual-word address-bound live sentinel. Set only on
+     * successful init_common(), retained across fail_ctx() (failed contexts
+     * still own secure_mem storage until wiped), and cleared by
+     * handshake_ctx_wipe(). Callers must zero fresh storage ({0} in C, {} in
+     * C++) so uninitialized stack bytes cannot trigger a false live match
+     * (and so MSan/Valgrind do not report reads of uninitialized memory). */
+    uint64_t live_magic;
+    uintptr_t live_self;
 } handshake_ctx_t;
 
-/* Init must be called on fresh (or handshake_ctx_wipe'd) storage.
- * On success -> NEW. On failure the context is left FAILED and unusable.
- * local_keypair/keystore must outlive the context.
+/* Init must be called on zeroed (fresh `{0}`/`{}` or handshake_ctx_wipe'd)
+ * storage. Passing a live (initialized and unwiped) context -- including an
+ * unwiped FAILED context -- returns HANDSHAKE_ERR_UNEXPECTED_STATE without
+ * modifying *ctx (F148). On success -> NEW. On failure from invalid args on
+ * non-live storage the context is left FAILED and unusable (and may be
+ * retried cleanly). local_keypair/keystore must outlive the context.
  *
  * EVERY CONTEXT THAT WAS GIVEN TO AN INIT FUNCTION MUST BE GIVEN TO
  * handshake_ctx_wipe(), whatever became of it (V4-379). A FAILED context

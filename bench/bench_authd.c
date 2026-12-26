@@ -115,7 +115,7 @@ static void hs_prepare(void *p, size_t k) {
 }
 
 static void one_handshake(hs_ctx_t *c) {
-    handshake_ctx_t ini, res;
+    handshake_ctx_t ini = {0}, res = {0};
     BENCH_REQUIRE(handshake_initiator_init(&ini, ID_A, ID_A_LEN, &g_kp_a, &g_ks, ID_B, ID_B_LEN) ==
                       HANDSHAKE_OK, "initiator_init");
     BENCH_REQUIRE(handshake_responder_init(&res, ID_B, ID_B_LEN, &g_kp_b, &g_ks, &g_store) ==

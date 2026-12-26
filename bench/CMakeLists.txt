@@ -57,6 +57,7 @@ target_compile_definitions(bench_decoy PRIVATE ${MLDSA_HARDENING_DEFS} _GNU_SOUR
 target_link_options(bench_decoy PRIVATE ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
 
 target_link_libraries(bench_primitives PRIVATE mldsa_demo)
+target_compile_definitions(bench_primitives PRIVATE MLDSA_INTERNAL_BARE_SIGN)
 target_link_libraries(bench_handshake PRIVATE mldsa_demo)
 
 # Bit-rot gate: runs every bench binary with tiny iteration counts in the

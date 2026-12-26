@@ -14,7 +14,7 @@ as carefully as the first: it is where this map is most useful to a reviewer.
 | Kind | Meaning |
 |---|---|
 | `check T "…"` | a named assertion in CTest `T`; the quoted text is what it prints |
-| `mutation vNN ID` | a committed mutation (`tools/mutations/`) that this evidence kills; the nightly runs all 1072 |
+| `mutation vNN ID` | a committed mutation (`tools/mutations/`) that this evidence kills; the nightly runs all 1078 |
 | `proverif "…"` | a query `formal/run.sh` requires ProVerif to prove; since V4-204 every query has a control that must make it fail, and the run must exhibit a login reaching the site |
 | `fuzz name` | a libFuzzer target whose oracle asserts the property |
 | `tool path` | a gate script |
@@ -60,7 +60,7 @@ the most important thing on this page.
 - check `secure_mem_sites` "PASS: every listed secret is still allocated with secure_mem_alloc"
 - mutation `v69 SM1` — the store's audit-MAC key is allocated with calloc and released with free
 - mutation `v69 SM2` — the client's plaintext secret-key image at enrollment is allocated with malloc and released with free
-**Not established:** most wipe checks observe a freed or NULL pointer (`sodium_free` zeroes), not the bytes. A structural scan of allocation covers `session.c` only (`session_no_alloc_scan`: no allocation in the steady state). Since V4-24b every `secure_mem_alloc` site in `src/` and `apps/` -- 40 of them -- is pinned both ways (`secure_mem_sites`), so a heap secret moved to ordinary memory fails by name; which buffers belong on that list rests on reading, done once in V4-24b; that every key in `src/` and `apps/` lives in `sodium_malloc` memory, and that stack copies are wiped on every error return, rests on code review.
+**Not established:** most wipe checks observe a freed or NULL pointer (`sodium_free` zeroes), not the bytes. A structural scan of allocation covers `session.c` only (`session_no_alloc_scan`: no allocation in the steady state). Since V4-24b every `secure_mem_alloc` site in `src/` and `apps/` -- 41 of them -- is pinned both ways (`secure_mem_sites`), so a heap secret moved to ordinary memory fails by name; which buffers belong on that list rests on reading, done once in V4-24b; that every key in `src/` and `apps/` lives in `sodium_malloc` memory, and that stack copies are wiped on every error return, rests on code review.
 
 ### P3 — Constant-time comparisons
 - tool `tools/audit/constant_time_inventory.sh` — lists every `sodium_memcmp`/`sodium_is_zero` site against every `memcmp`/`strcmp`/`strncmp` site in `src/` and `apps/`; fails only on finding no constant-time site

@@ -228,16 +228,25 @@ static void report(const char *prog, const char *sub, const cc_diag_t *d)
 /* One inbound frame, bounded by what the core expects next, handed over whole
  * (header included) -- frame_recv and the WebSocket reader both leave the
  * header in buf[0..3]. */
-static int cs_recv_for_core(client_session_t *cs, uint8_t *buf, size_t *msg_len)
+static frame_status_t cs_recv_for_core_status(client_session_t *cs, uint8_t *buf, size_t *msg_len)
 {
     size_t lo = 0, hi = 0, len = 0;
     cc_recv_bounds(cs->cc, &lo, &hi);
-    if (hi == 0u || cs_recv(cs, buf, lo, hi, &len) != FRAME_OK) {
-        return -1;
+    if (hi == 0u) {
+        return FRAME_BAD_LENGTH;
+    }
+    const frame_status_t fs = cs_recv(cs, buf, lo, hi, &len);
+    if (fs != FRAME_OK) {
+        return fs;
     }
     frame_put_header(buf, (uint32_t)len);
     *msg_len = FRAME_HEADER_BYTES + len;
-    return 0;
+    return FRAME_OK;
+}
+
+static int cs_recv_for_core(client_session_t *cs, uint8_t *buf, size_t *msg_len)
+{
+    return (cs_recv_for_core_status(cs, buf, msg_len) == FRAME_OK) ? 0 : -1;
 }
 
 /* Why the last client_open_session_ex failed, for a caller that asked it to
@@ -492,7 +501,8 @@ static int client_open_session_ex(const char *prog, const char *sub, int quiet,
                                 : net_connect_loopback(port, cs->deadline, &cs->conn);
     if (ns != NET_OK) {
         if (!quiet) {
-            fprintf(stderr, "%s %s: cannot connect: %s\n", prog, sub, net_status_name(ns));
+            fprintf(stderr, "%s %s: cannot connect: %s [fault=%s]\n", prog, sub,
+                    net_status_name(ns), CLI_FAULT_CANNOT_CONNECT);
         }
         open_failed_before_key("cannot connect", net_status_name(ns));
         cc_wipe(cs->cc);
@@ -529,6 +539,7 @@ static int client_open_session_ex(const char *prog, const char *sub, int quiet,
     static uint8_t rx[FRAME_BUF_BYTES];
     size_t n = 0, m = 0;
     const char *io_stage = "client-hello";   /* where a transport failure is reported */
+    int sh_eof = 0;
 
     open_failed_before_key("failed at", io_stage);
     if (cc_login_begin(cs->cc, hid, hid_len, kp, flags, tx, sizeof tx, &n) != CC_OK) {
@@ -537,7 +548,13 @@ static int client_open_session_ex(const char *prog, const char *sub, int quiet,
     if (cs_send(cs, tx, n - FRAME_HEADER_BYTES) != FRAME_OK) { goto fail_io; }
     io_stage = "server-hello";
     open_failed_before_key("failed at", io_stage);
-    if (cs_recv_for_core(cs, rx, &m) != 0) { goto fail_io; }
+    {
+        const frame_status_t sh_fs = cs_recv_for_core_status(cs, rx, &m);
+        if (sh_fs != FRAME_OK) {
+            sh_eof = (sh_fs == FRAME_EOF);
+            goto fail_io;
+        }
+    }
     /* Spec 4: the core refuses a ServerHello not signed by the pinned key, and
      * then there is no ClientAuth to send -- this device authenticates to
      * nobody but the server it pinned. */
@@ -586,6 +603,11 @@ fail_core:
 fail_io:
     if (!quiet) {
         fprintf(stderr, "%s %s: failed at %s\n", prog, sub, io_stage);
+        if (sh_eof) {
+            fprintf(stderr,
+                    "%s %s: connection closed before ServerHello (is the daemon stopped or the SSH tunnel target down?) [fault=%s]\n",
+                    prog, sub, CLI_FAULT_CLOSED_BEFORE_SH);
+        }
     }
     client_session_close(cs);
     return EX_FAIL;
@@ -1196,13 +1218,21 @@ static int client_resolve_key_locked(const char *prog, const char *sub, const cl
 
     /* The ordinary case: no interrupted rotation, so open .ek and go. */
     if (!next_present) {
+        errno = 0;
         const keyfile_status_t ks = keyfile_open(a->key_path, a->hid, a->hid_len,
                                                  pass, pass_len, kp_out, NULL);
+        const int ks_err = errno;
         if (ks != KEYFILE_OK) {
             /* F451: a --key that cannot be used is a file the operator named,
              * 3, as --passphrase-file already was and as authd_admin's --key
              * is (spec 13, errata 51 and 82). Only an internal failure is 1. */
-            (void)failed(prog, sub, a->key_path, keyfile_status_name(ks));
+            const char *fault = cli_fault_for_keyfile(ks, ks_err);
+            if (fault != NULL) {
+                fprintf(stderr, "%s %s: failed: %s: %s [fault=%s]\n", prog, sub,
+                        a->key_path, keyfile_status_name(ks), fault);
+            } else {
+                (void)failed(prog, sub, a->key_path, keyfile_status_name(ks));
+            }
             return client_key_exit(ks);
         }
         return EX_OK;
@@ -2155,34 +2185,44 @@ out:
     return rc;
 }
 
+static int rewrap_key_failed(const char *prog, const char *path, keyfile_status_t ks, int err)
+{
+    const char *fault = cli_fault_for_keyfile(ks, err);
+    if (fault != NULL) {
+        fprintf(stderr, "%s rewrap: failed: %s: %s [fault=%s]\n",
+                prog, path, keyfile_status_name(ks), fault);
+    } else {
+        (void)failed(prog, "rewrap", path, keyfile_status_name(ks));
+    }
+    return EX_CONFIG;
+}
+
 /* Reads the MLDSAEK1 header before opening so a version-2 server envelope
  * (carrying a store root key) is refused outright and directed to
  * authd_admin rewrap. */
 static int peek_envelope_version(const char *ek_path, const char *prog, uint8_t *ver_out)
 {
     *ver_out = 0u;
+    errno = 0;
     const int efd = open(ek_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (efd < 0) {
-        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_IO));
-        return EX_CONFIG;
+        return rewrap_key_failed(prog, ek_path, KEYFILE_ERR_IO, errno);
     }
     struct stat est;
     if (fstat(efd, &est) != 0 || !S_ISREG(est.st_mode)) {
+        const int saved = errno;
         (void)close(efd);
-        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_IO));
-        return EX_CONFIG;
+        return rewrap_key_failed(prog, ek_path, KEYFILE_ERR_IO, saved);
     }
     if (est.st_uid != geteuid() || (est.st_mode & 077u) != 0u) {
         (void)close(efd);
-        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_PERMISSIONS));
-        return EX_CONFIG;
+        return rewrap_key_failed(prog, ek_path, KEYFILE_ERR_PERMISSIONS, 0);
     }
     const size_t max_total = KEYFILE_HEADER_LEN + demo_keys_sk2_image_len(64) +
                              KEYFILE_ROOT_BYTES + crypto_aead_xchacha20poly1305_ietf_ABYTES;
     if (est.st_size <= (off_t)KEYFILE_HEADER_LEN || (size_t)est.st_size > max_total) {
         (void)close(efd);
-        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_FORMAT));
-        return EX_CONFIG;
+        return rewrap_key_failed(prog, ek_path, KEYFILE_ERR_FORMAT, 0);
     }
     uint8_t hdr[KEYFILE_HEADER_LEN];
     size_t got_total = 0u;
@@ -2190,17 +2230,16 @@ static int peek_envelope_version(const char *ek_path, const char *prog, uint8_t 
         const ssize_t nr = read(efd, hdr + got_total, sizeof hdr - got_total);
         if (nr < 0 && errno == EINTR) { continue; }
         if (nr <= 0) {
+            const int saved = errno;
             (void)close(efd);
-            (void)failed(prog, "rewrap", ek_path,
-                         keyfile_status_name(nr < 0 ? KEYFILE_ERR_IO : KEYFILE_ERR_FORMAT));
-            return EX_CONFIG;
+            return rewrap_key_failed(prog, ek_path,
+                                     nr < 0 ? KEYFILE_ERR_IO : KEYFILE_ERR_FORMAT, saved);
         }
         got_total += (size_t)nr;
     }
     (void)close(efd);
     if (memcmp(hdr, KEYFILE_MAGIC, KEYFILE_MAGIC_LEN) != 0) {
-        (void)failed(prog, "rewrap", ek_path, keyfile_status_name(KEYFILE_ERR_FORMAT));
-        return EX_CONFIG;
+        return rewrap_key_failed(prog, ek_path, KEYFILE_ERR_FORMAT, 0);
     }
     *ver_out = hdr[KEYFILE_MAGIC_LEN];
     if (*ver_out == KEYFILE_VERSION_ROOT) {
@@ -2295,11 +2334,13 @@ static int cmd_client_rewrap(int argc, char **argv, const char *prog)
         }
     }
 
+    errno = 0;
     const keyfile_status_t ko = keyfile_open_kept(in_path, hid, hid_len,
                                                   (const char *)old_pass, old_pass_len,
                                                   &kp, NULL, digest, &sealed, &sealed_len);
+    const int ko_err = errno;
     if (ko != KEYFILE_OK) {
-        (void)failed(prog, "rewrap", in_path, keyfile_status_name(ko));
+        (void)rewrap_key_failed(prog, in_path, ko, ko_err);
         rc = client_key_exit(ko);
         goto done;
     }

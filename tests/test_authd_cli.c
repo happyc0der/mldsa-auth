@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -3802,6 +3804,142 @@ static void test_v400_config(void)
           "v400 cfg: recovery_fail_floor_ms validates 0 or 50..5000 (F156)");
 }
 
+/* V4-401 (F451): canonical [fault=...] tokens on CLI stderr and explicit
+ * ServerHello-EOF hint (stopped daemon or dead SSH tunnel target). */
+static void test_v401_fault_codes(void)
+{
+    char dir[256], nosock[512], nokey[512], nopass[512], db[512], err[2048];
+    char pass[512], ek[512], pub[512], spub[512];
+    (void)snprintf(dir, sizeof dir, "%s/f451", g_dir);
+    (void)mkdir(dir, 0700);
+    (void)snprintf(nosock, sizeof nosock, "%s/no-such.sock", dir);
+    (void)snprintf(nokey, sizeof nokey, "%s/no-such.ek", dir);
+    (void)snprintf(nopass, sizeof nopass, "%s/no-such.pass", dir);
+    (void)snprintf(db, sizeof db, "%s/store.sqlite3", dir);
+    (void)snprintf(pass, sizeof pass, "%s/pass", dir);
+    (void)snprintf(ek, sizeof ek, "%s/dev.ek", dir);
+    (void)snprintf(pub, sizeof pub, "%s/dev.pub", dir);
+    (void)snprintf(spub, sizeof spub, "%s/server.pub", dir);
+
+    CHECK(run_admin_capture((char *[]){ "authd_admin", "list-users", "--socket", nosock, NULL },
+                            err, sizeof err) == 1 &&
+          strstr(err, "[fault=cannot-connect]") != NULL,
+          "v401 f451: authd_admin emits [fault=cannot-connect] for missing socket");
+
+    CHECK(run_admin_capture((char *[]){ "authd_admin", "audit-verify", "--store", db,
+                                          "--key", nokey, "--passphrase-file", nopass,
+                                          "--server-id", "authd", NULL },
+                            err, sizeof err) == 3 &&
+          strstr(err, "[fault=missing-file]") != NULL,
+          "v401 f451: authd_admin emits [fault=missing-file] for missing passphrase file");
+
+    if (write_file(pass, "correct horse battery staple purple zebra\n", 0600) != 0) {
+        CHECK(0, "v401 f451: write passphrase file");
+        return;
+    }
+    CHECK(run_admin_capture((char *[]){ "authd_admin", "audit-verify", "--store", db,
+                                          "--key", nokey, "--passphrase-file", pass,
+                                          "--server-id", "authd", NULL },
+                            err, sizeof err) == 3 &&
+          strstr(err, "[fault=missing-file]") != NULL,
+          "v401 f451: authd_admin emits [fault=missing-file] for missing key file");
+
+    char handle[128];
+    handle[0] = '\0';
+    CHECK(run_client_capture_stdout(
+              (char *[]){ "authd_client", "keygen", "--dir", dir,
+                          "--passphrase-file", pass, NULL },
+              handle, sizeof handle) == 0,
+          "v401 f451: keygen succeeds");
+    size_t hlen = strlen(handle);
+    while (hlen > 0u && (handle[hlen - 1u] == '\n' || handle[hlen - 1u] == '\r')) {
+        handle[--hlen] = '\0';
+    }
+    CHECK(hlen > 0u, "v401 f451: keygen printed a handle");
+    (void)snprintf(ek, sizeof ek, "%s/%s.ek", dir, handle);
+    (void)pub;
+    mldsa_keypair_t srv;
+    memset(&srv, 0, sizeof srv);
+    CHECK(mldsa_keypair_generate(&srv) == 0 &&
+          demo_keys_write_public(spub, (const uint8_t *)"authd", 5u, srv.public_key) == DEMO_KEYS_OK,
+          "v401 f451: write server.pub fixture");
+    mldsa_keypair_free(&srv);
+
+    CHECK(run_client_capture((char *[]){ "authd_client", "login", "--handle", handle,
+                                           "--key", nokey, "--passphrase-file", pass,
+                                           "--server-id", "authd", "--server-pub", spub,
+                                           "--port", "9", NULL },
+                             err, sizeof err) == 3 &&
+          strstr(err, "[fault=missing-file]") != NULL,
+          "v401 f451: authd_client emits [fault=missing-file] for missing device key");
+
+    /* Mock loopback listener that consumes ClientHello then closes before ServerHello. */
+    const int ls = socket(AF_INET, SOCK_STREAM, 0);
+    if (ls < 0) {
+        CHECK(0, "v401 f451: socket()");
+        return;
+    }
+    int one = 1;
+    (void)setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in sin;
+    memset(&sin, 0, sizeof sin);
+    sin.sin_family = AF_INET;
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sin.sin_port = 0;
+    socklen_t slen = sizeof sin;
+    if (bind(ls, (struct sockaddr *)&sin, sizeof sin) != 0 ||
+        listen(ls, 4) != 0 ||
+        getsockname(ls, (struct sockaddr *)&sin, &slen) != 0) {
+        (void)close(ls);
+        CHECK(0, "v401 f451: bind/listen/getsockname");
+        return;
+    }
+    char port_s[16];
+    (void)snprintf(port_s, sizeof port_s, "%u", (unsigned)ntohs(sin.sin_port));
+
+    const pid_t kid = fork();
+    if (kid < 0) {
+        (void)close(ls);
+        CHECK(0, "v401 f451: fork()");
+        return;
+    }
+    if (kid == 0) {
+        struct pollfd pfd;
+        pfd.fd = ls;
+        pfd.events = POLLIN;
+        if (poll(&pfd, 1, 5000) > 0) {
+            const int cfd = accept(ls, NULL, NULL);
+            if (cfd >= 0) {
+                uint8_t sink[4096];
+                pfd.fd = cfd;
+                pfd.events = POLLIN;
+                if (poll(&pfd, 1, 2000) > 0) {
+                    (void)recv(cfd, sink, sizeof sink, 0);
+                }
+                (void)close(cfd);
+            }
+        }
+        (void)close(ls);
+        child_exit(0);
+    }
+    (void)close(ls);
+
+    const int rc = run_client_capture((char *[]){ "authd_client", "login", "--handle", handle,
+                                                  "--key", ek, "--passphrase-file", pass,
+                                                  "--server-id", "authd", "--server-pub", spub,
+                                                  "--port", port_s, NULL },
+                                      err, sizeof err);
+    int wst = 0;
+    if (kid > 0) {
+        (void)waitpid(kid, &wst, 0);
+    }
+    CHECK(rc == 1 &&
+          strstr(err, "failed at server-hello") != NULL &&
+          strstr(err, "connection closed before ServerHello") != NULL &&
+          strstr(err, "[fault=closed-before-server-hello]") != NULL,
+          "v401 f451: authd_client reports SSH tunnel EOF hint and [fault=closed-before-server-hello]");
+}
+
 int main(void)
 {
     /* Unbuffered, so every PASS/FAIL line already reported survives even if a
@@ -3847,6 +3985,7 @@ int main(void)
     test_v398_client_rewrap();
     test_v399_config();
     test_v400_config();
+    test_v401_fault_codes();
 
     char cmd[512];
     (void)snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);

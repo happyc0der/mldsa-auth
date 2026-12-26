@@ -20,6 +20,7 @@
 #include <sodium.h>
 
 #include "authd_secret.h"
+#include "cli_fault.h"
 
 /* Exit statuses, spec 13. */
 #define EX_OK      0
@@ -98,10 +99,18 @@ static inline void hexify(char *out, const void *p, size_t len)
 static inline int read_pass(const char *prog, const char *sub, const char *path,
                             uint8_t **out, size_t *out_len)
 {
+    errno = 0;
     const authd_secret_status_t st = authd_secret_read(path, out, out_len);
+    const int saved = errno;
     if (st != AUTHD_SECRET_OK) {
-        fprintf(stderr, "%s %s: passphrase file %s: %s\n", prog, sub, path,
-                authd_secret_status_name(st));
+        const char *fault = cli_fault_for_secret(st, saved);
+        if (fault != NULL) {
+            fprintf(stderr, "%s %s: passphrase file %s: %s [fault=%s]\n", prog, sub, path,
+                    authd_secret_status_name(st), fault);
+        } else {
+            fprintf(stderr, "%s %s: passphrase file %s: %s\n", prog, sub, path,
+                    authd_secret_status_name(st));
+        }
         return EX_CONFIG;
     }
     return EX_OK;

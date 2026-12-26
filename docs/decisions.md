@@ -25672,3 +25672,43 @@ stress checks (`50/50` ASan and `20/20` Release killed; clean `10/10` on both).
    Linux + `v35`), reduced open register findings from 9 to 7 (`F549` and
    `F156` closed; `F151` kept `OPEN, mitigated`), and updated spec v1.143
    (errata 214–215).
+
+## V4-401: live handshake sentinel, bare-sign deprecation, non-breaking packaging, and canonical CLI fault codes (`F148`, `F892`, `F893`, `F451`)
+
+1. **`F148` (`src/protocol/handshake.{h,c}`, `tests/test_handshake.c`, in-tree callers):**
+   added dual-word address-bound live sentinel (`live_magic`, `live_self`;
+   `handshake_ctx_t` 3,984 -> 4,000 bytes). `ctx_is_live()` is checked
+   immediately after `ctx == NULL` in both `handshake_initiator_init()` and
+   `responder_init_impl()`, returning `HANDSHAKE_ERR_UNEXPECTED_STATE` without
+   modifying `*ctx`. Set only at the successful exit of `init_common()`,
+   retained across `fail_ctx()` (failed contexts still own `secure_mem`
+   storage until wiped), and cleared by `handshake_ctx_wipe()`. Zero-initialized
+   uninitialized stack `handshake_ctx_t` declarations (`= {0}` / `{}`).
+2. **`F892` Option A (`src/crypto/mldsa_wrap.h`, CMake targets, `examples/consumer/shared.c`, `tests/consumer_cxx_headers.cpp`):**
+   deprecated bare `mldsa_sign` and `mldsa_verify` for external callers
+   (guarded by `MLDSA_INTERNAL_BARE_SIGN`, defined `PRIVATE` on internal
+   targets). Migrated `examples/consumer/shared.c` and
+   `tests/consumer_cxx_headers.cpp` to `mldsa_sign_ctx`/`mldsa_verify_ctx`.
+   Kept `F892` `OPEN in part` pending wire-level FIPS 204 context in v3.
+3. **`F893` non-breaking (`src/util/mldsa_version.{h,c}`, `src/util/secure_mem_info.c`, `src/crypto/mldsa_wrap.{h,c}`, `include/mldsa/*.h`, `CMakeLists.txt`, `src/CMakeLists.txt`, `cmake/Dependencies.cmake`, `examples/consumer/`):**
+   added version header/function (`2.1.0`, `20100`), `RLIMIT_MEMLOCK`/page-size
+   helpers in a separate translation unit (`secure_mem_info.c`, avoiding
+   collisions with `tests/counting_secure_mem.c`), `mldsa_keypair_load()` with
+   NULL/length/overlap checks and `secure_mem_alloc()` (site #41 in
+   `tests/secure_mem_sites.txt`), 12 namespaced forwarding headers under
+   `include/mldsa/`, `MLDSA_ENABLE_ASAN`/`MLDSA_ENABLE_UBSAN` aliases,
+   `MLDSA_EXPORT_HARDENING_LINK_FLAGS` gating, and `MLDSA_ISOLATE_LIBOQS`
+   `ExternalProject_Add` subproject isolation (`mldsa_oqs`). Kept `F893`
+   `OPEN in part` for the breaking v3 C symbol rename. Clarified `F435`
+   (`OQS_SHA3_x4_set_callbacks`, `OQS_randombytes`).
+4. **`F451` Option A (`apps/authd/cli_fault.h`, `cli_common.h`, `authd_main.c`, `authd_cli.c`, `client_cli.c`, `authd_secret.c`, `deploy/RUNBOOK.md`, `tests/test_authd_cli.c`):**
+   added stdio-free `apps/authd/cli_fault.h` emitting canonical `[fault=...]`
+   tokens alongside existing status words (preserving `v86:DG3`, `v104:RK2`,
+   `v81:SU1/SU2`, `v121:EL2`, and `check_daemon_stderr.sh`). Added explicit
+   stopped-daemon / dead-SSH-tunnel hint on `FRAME_EOF` at `server-hello` and
+   a fault-code table in `deploy/RUNBOOK.md`.
+5. **Campaign `v222` (`LR1`, `LR2`, `KL1`, `KL2`, `FC1`, `FC2`):** added 6
+   must-kill C mutations bringing the suite to 1,078 mutations across 192
+   campaigns (191 Linux + `v35`), 1,136 anchors, 41 secure-memory sites, 5 open
+   register findings (`F151`, `F152`, `F435`, `F892`, `F893`), and spec
+   v1.144 (erratum 216).

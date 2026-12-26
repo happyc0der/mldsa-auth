@@ -178,59 +178,136 @@ if(MLDSA_DEPS_CACHE AND EXISTS "${MLDSA_DEPS_CACHE}/liboqs.git")
   message(STATUS "liboqs cache holds the pinned commit: ${_mldsa_cache_head}")
 endif()
 
-FetchContent_Declare(
-  liboqs
-  GIT_REPOSITORY ${_mldsa_oqs_repo}
-  GIT_TAG        0.17.0
-  GIT_SHALLOW    TRUE
-  PATCH_COMMAND  ${CMAKE_COMMAND}
-                   -DSOURCE_DIR=<SOURCE_DIR>
-                   -DEXPECTED_SHA=${MLDSA_LIBOQS_COMMIT}
-                   -P ${CMAKE_CURRENT_LIST_DIR}/VerifyLiboqsCommit.cmake
-)
-FetchContent_MakeAvailable(liboqs)
-# Provides the `oqs` static library target.
-
-# V4-290, F482: the canary and FORTIFY for vendored code too. The project's
-# hardening is applied to its own targets only (CMakeLists.txt), and liboqs
-# adds neither, so under a compiler that does not turn them on by default --
-# Ubuntu's clang -- liboqs, the code that verifies signatures and
-# decapsulates attacker-supplied bytes, shipped without canaries. Not
-# -Werror: that stays the project's own. Every library target under liboqs's
-# source tree, the per-algorithm OBJECT libraries included, since `oqs`
-# alone is linked from them. Not in the wasm build, which has no canary.
+# V4-290, F482: the canary and FORTIFY for vendored code too. Defined above
+# the isolation branch so sqlite3 uses the same variables either way.
 set(MLDSA_VENDOR_HARDENING_FLAGS "")
 set(MLDSA_VENDOR_HARDENING_DEFS "")
 if(NOT EMSCRIPTEN)
   set(MLDSA_VENDOR_HARDENING_FLAGS -fstack-protector-strong)
   set(MLDSA_VENDOR_HARDENING_DEFS ${MLDSA_HARDENING_DEFS})
 endif()
-function(mldsa_harden_vendor_dir dir)
-  get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
-  foreach(_t IN LISTS _targets)
-    get_target_property(_type ${_t} TYPE)
-    if(_type MATCHES "^(OBJECT|STATIC|SHARED|MODULE)_LIBRARY$")
-      target_compile_options(${_t} PRIVATE ${MLDSA_VENDOR_HARDENING_FLAGS})
-      target_compile_definitions(${_t} PRIVATE ${MLDSA_VENDOR_HARDENING_DEFS})
-    endif()
-  endforeach()
-  get_property(_subs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
-  foreach(_s IN LISTS _subs)
-    mldsa_harden_vendor_dir("${_s}")
-  endforeach()
-endfunction()
-mldsa_harden_vendor_dir("${liboqs_SOURCE_DIR}")
 
-# Check 2: re-verify on EVERY configure, not only on population. The
-# PATCH_COMMAND runs once, when the source is first fetched; this catches a
-# tree that was modified, re-checked-out or swapped afterwards. The script
-# reads SOURCE_DIR/EXPECTED_SHA from the calling scope, so they are set and
-# then unset around the include to avoid leaking two very generic names.
-set(SOURCE_DIR "${liboqs_SOURCE_DIR}")
-set(EXPECTED_SHA "${MLDSA_LIBOQS_COMMIT}")
-include(${CMAKE_CURRENT_LIST_DIR}/VerifyLiboqsCommit.cmake)
-unset(SOURCE_DIR)
-unset(EXPECTED_SHA)
+# V4-401 (F893 (b)): when embedded as a subproject without tests, build liboqs
+# out-of-band via ExternalProject so its internal CMake targets (common,
+# internal, uninstall, ...) and install() rules do not pollute the consumer's
+# build. Top-level and test builds keep FetchContent verbatim.
+if(NOT MLDSA_IS_TOP_LEVEL AND NOT MLDSA_BUILD_TESTS)
+  set(_mldsa_isolate_default ON)
+else()
+  set(_mldsa_isolate_default OFF)
+endif()
+option(MLDSA_ISOLATE_LIBOQS "Build liboqs via ExternalProject when embedded as a subproject" ${_mldsa_isolate_default})
+
+if(MLDSA_ISOLATE_LIBOQS AND MLDSA_BUILD_TESTS)
+  message(FATAL_ERROR "MLDSA_ISOLATE_LIBOQS=ON cannot be combined with MLDSA_BUILD_TESTS=ON: "
+                      "test_vectors requires the FetchContent oqs-internal target")
+endif()
+
+if(MLDSA_ISOLATE_LIBOQS)
+  include(ExternalProject)
+  set(MLDSA_LIBOQS_PREFIX "${PROJECT_BINARY_DIR}/_deps/mldsa_liboqs_install")
+  set(MLDSA_LIBOQS_LIBRARY "${MLDSA_LIBOQS_PREFIX}/lib/liboqs.a")
+  set(MLDSA_LIBOQS_INCLUDE_DIR "${MLDSA_LIBOQS_PREFIX}/include")
+  set(_mldsa_oqs_ep_prefix "${PROJECT_BINARY_DIR}/_deps/mldsa_liboqs_ep")
+  set(_mldsa_oqs_ep_src "${_mldsa_oqs_ep_prefix}/src/mldsa_liboqs_ext")
+  set(_mldsa_oqs_cflags "")
+  if(NOT EMSCRIPTEN)
+    set(_mldsa_oqs_cflags "-fstack-protector-strong")
+    foreach(_d IN LISTS MLDSA_VENDOR_HARDENING_DEFS)
+      string(APPEND _mldsa_oqs_cflags " -D${_d}")
+    endforeach()
+  endif()
+  set(_mldsa_oqs_cmake_args
+    -DOQS_MINIMAL_BUILD=SIG_ml_dsa_65|KEM_ml_kem_768
+    -DOQS_USE_OPENSSL=OFF
+    -DOQS_BUILD_ONLY_LIB=ON
+    -DBUILD_SHARED_LIBS=OFF
+    -DOQS_DIST_BUILD=OFF
+    -DOQS_OPT_TARGET=${MLDSA_OQS_OPT_TARGET}
+    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+    -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    -DCMAKE_INSTALL_PREFIX=${MLDSA_LIBOQS_PREFIX}
+    -DCMAKE_INSTALL_LIBDIR=lib
+  )
+  if(_mldsa_oqs_cflags)
+    list(APPEND _mldsa_oqs_cmake_args "-DCMAKE_C_FLAGS=${_mldsa_oqs_cflags}")
+  endif()
+  ExternalProject_Add(
+    mldsa_liboqs_ext
+    GIT_REPOSITORY    ${_mldsa_oqs_repo}
+    GIT_TAG           0.17.0
+    GIT_SHALLOW       TRUE
+    PREFIX            "${_mldsa_oqs_ep_prefix}"
+    LIST_SEPARATOR    |
+    PATCH_COMMAND     ${CMAKE_COMMAND}
+                        -DSOURCE_DIR=<SOURCE_DIR>
+                        -DEXPECTED_SHA=${MLDSA_LIBOQS_COMMIT}
+                        -P ${CMAKE_CURRENT_LIST_DIR}/VerifyLiboqsCommit.cmake
+    UPDATE_COMMAND    ""
+    CMAKE_ARGS        ${_mldsa_oqs_cmake_args}
+    BUILD_BYPRODUCTS  ${MLDSA_LIBOQS_LIBRARY}
+  )
+  # Check 2 parity with FetchContent: re-verify an existing checkout on configure.
+  if(EXISTS "${_mldsa_oqs_ep_src}/.git")
+    set(SOURCE_DIR "${_mldsa_oqs_ep_src}")
+    set(EXPECTED_SHA "${MLDSA_LIBOQS_COMMIT}")
+    include(${CMAKE_CURRENT_LIST_DIR}/VerifyLiboqsCommit.cmake)
+    unset(SOURCE_DIR)
+    unset(EXPECTED_SHA)
+  endif()
+  file(MAKE_DIRECTORY "${MLDSA_LIBOQS_INCLUDE_DIR}")
+  add_library(mldsa_oqs STATIC IMPORTED GLOBAL)
+  set_target_properties(mldsa_oqs PROPERTIES
+    IMPORTED_LOCATION ${MLDSA_LIBOQS_LIBRARY}
+    INTERFACE_INCLUDE_DIRECTORIES ${MLDSA_LIBOQS_INCLUDE_DIR}
+  )
+  add_dependencies(mldsa_oqs mldsa_liboqs_ext)
+  set(MLDSA_OQS_TARGET mldsa_oqs)
+else()
+  FetchContent_Declare(
+    liboqs
+    GIT_REPOSITORY ${_mldsa_oqs_repo}
+    GIT_TAG        0.17.0
+    GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND}
+                     -DSOURCE_DIR=<SOURCE_DIR>
+                     -DEXPECTED_SHA=${MLDSA_LIBOQS_COMMIT}
+                     -P ${CMAKE_CURRENT_LIST_DIR}/VerifyLiboqsCommit.cmake
+  )
+  FetchContent_MakeAvailable(liboqs)
+  # Provides the `oqs` static library target.
+  set(MLDSA_OQS_TARGET oqs)
+
+  # liboqs adds neither canary nor FORTIFY; apply both (not -Werror) to every
+  # library target under liboqs's source tree, except in the wasm build.
+  function(mldsa_harden_vendor_dir dir)
+    get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_t IN LISTS _targets)
+      get_target_property(_type ${_t} TYPE)
+      if(_type MATCHES "^(OBJECT|STATIC|SHARED|MODULE)_LIBRARY$")
+        target_compile_options(${_t} PRIVATE ${MLDSA_VENDOR_HARDENING_FLAGS})
+        target_compile_definitions(${_t} PRIVATE ${MLDSA_VENDOR_HARDENING_DEFS})
+      endif()
+    endforeach()
+    get_property(_subs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(_s IN LISTS _subs)
+      mldsa_harden_vendor_dir("${_s}")
+    endforeach()
+  endfunction()
+  mldsa_harden_vendor_dir("${liboqs_SOURCE_DIR}")
+
+  # Check 2: re-verify on EVERY configure, not only on population. The
+  # PATCH_COMMAND runs once, when the source is first fetched; this catches a
+  # tree that was modified, re-checked-out or swapped afterwards. The script
+  # reads SOURCE_DIR/EXPECTED_SHA from the calling scope, so they are set and
+  # then unset around the include to avoid leaking two very generic names.
+  set(SOURCE_DIR "${liboqs_SOURCE_DIR}")
+  set(EXPECTED_SHA "${MLDSA_LIBOQS_COMMIT}")
+  include(${CMAKE_CURRENT_LIST_DIR}/VerifyLiboqsCommit.cmake)
+  unset(SOURCE_DIR)
+  unset(EXPECTED_SHA)
+endif()
 
 # --- libsodium 1.0.22 --------------------------------------------------------
 # libsodium's maintained build path is Autotools, not CMake, so it is built

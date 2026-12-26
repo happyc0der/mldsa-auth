@@ -125,8 +125,8 @@ void fuzz_regenerate_identity_a(mldsa_keypair_t *kp) {
 }
 
 static void build_transcript(void) {
-    handshake_ctx_t ini;
-    handshake_ctx_t res;
+    handshake_ctx_t ini = {0};
+    handshake_ctx_t res = {0};
     if (handshake_pending_store_init(&g_fixture_store, 4, HANDSHAKE_PENDING_TTL_MS_DEFAULT, fuzz_clock_fn, NULL) !=
         PENDING_OK) {
         fixture_fatal("pending store");

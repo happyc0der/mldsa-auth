@@ -50,7 +50,7 @@ static int whole_run(void) {
     static uint8_t rec[SESSION_MAX_RECORD_BYTES], pt[SESSION_OPEN_CAP_FOR(SESSION_MAX_RECORD_BYTES)];
     size_t ch_len = 0, sh_len = 0, ca_len = 0, rec_len = 0, pt_len = 0;
     mldsa_keypair_t ka, kb;
-    handshake_ctx_t a, b;
+    handshake_ctx_t a = {0}, b = {0};
     session_t sa, sb;
     memset(&sa, 0, sizeof(sa));
     memset(&sb, 0, sizeof(sb));

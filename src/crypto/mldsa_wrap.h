@@ -32,6 +32,17 @@ extern "C" {
 #define MLDSA_SECRET_KEY_BYTES 4032u
 #define MLDSA_SIGNATURE_MAX_BYTES 3309u
 
+/* V4-401 (F892): bare mldsa_sign/mldsa_verify leave FIPS 204's context string
+ * empty and are reserved for the handshake protocol. External consumers get a
+ * compile-time deprecation warning steering them to mldsa_sign_ctx() /
+ * mldsa_verify_ctx(); internal targets define MLDSA_INTERNAL_BARE_SIGN. */
+#if !defined(MLDSA_INTERNAL_BARE_SIGN) && (defined(__GNUC__) || defined(__clang__))
+#define MLDSA_BARE_SIGN_DEPRECATED \
+    __attribute__((deprecated("empty-context handshake primitive; use mldsa_sign_ctx() for application signatures (F892)")))
+#else
+#define MLDSA_BARE_SIGN_DEPRECATED
+#endif
+
 typedef struct {
     uint8_t public_key[MLDSA_PUBLIC_KEY_BYTES];
     uint8_t *secret_key; /* secure_mem_alloc'd, MLDSA_SECRET_KEY_BYTES bytes;
@@ -43,6 +54,16 @@ typedef struct {
  * with a zeroed public_key and a NULL secret_key -- there is nothing for
  * the caller to free. Returns 0 on success, nonzero on failure. */
 int mldsa_keypair_generate(mldsa_keypair_t *kp);
+
+/* Loads an ML-DSA-65 keypair from raw byte buffers into *kp (V4-401, F893).
+ * Rejects NULL kp/pk/sk, wrong lengths (must equal MLDSA_PUBLIC_KEY_BYTES and
+ * MLDSA_SECRET_KEY_BYTES), or any overlap among kp, pk, and sk without
+ * modifying caller buffers. On success, kp->secret_key is allocated via
+ * secure_mem_alloc() and must be released with mldsa_keypair_free().
+ * Returns 0 on success, -1 on failure. */
+int mldsa_keypair_load(mldsa_keypair_t *kp,
+                       const uint8_t *pk, size_t pk_len,
+                       const uint8_t *sk, size_t sk_len);
 
 /* Wipes and frees kp->secret_key (via secure_mem_free) and zeroes
  * kp->public_key. No-op if kp is NULL or already freed. */
@@ -62,6 +83,7 @@ void mldsa_keypair_free(mldsa_keypair_t *kp);
  * whoever chose them, a signature the handshake accepts: that person is then
  * authenticated as the key's owner. For signatures of your own under an
  * identity key use mldsa_sign_ctx() below, which cannot make one. */
+MLDSA_BARE_SIGN_DEPRECATED
 int mldsa_sign(uint8_t *sig_out, size_t *sig_len,
                const uint8_t *msg, size_t msg_len,
                const mldsa_keypair_t *kp);
@@ -71,6 +93,7 @@ int mldsa_sign(uint8_t *sig_out, size_t *sig_len,
  * signature is valid; returns nonzero for an invalid signature OR any
  * other error -- callers must treat every nonzero return as "reject",
  * with no distinction between "invalid" and "couldn't check". */
+MLDSA_BARE_SIGN_DEPRECATED
 int mldsa_verify(const uint8_t *msg, size_t msg_len,
                   const uint8_t *sig, size_t sig_len,
                   const uint8_t public_key[MLDSA_PUBLIC_KEY_BYTES]);

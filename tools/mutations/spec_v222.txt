@@ -1,0 +1,6 @@
+LR1|^test_handshake$|v401 f148: live initiator_init refused in NEW (valid args)
+LR2|^test_handshake$|v401 f148: live responder_init refused in NEW (valid args)
+KL1|^test_vectors$|v401 f893: mldsa_keypair_load rejects short pk_len
+KL2|^test_vectors$|v401 f893: mldsa_keypair_load rejects pk/sk overlap
+FC1|^test_authd_cli$|v401 f451: authd_client reports SSH tunnel EOF hint and [fault=closed-before-server-hello]
+FC2|^test_authd_cli$|v401 f451: authd_admin emits [fault=cannot-connect] for missing socket

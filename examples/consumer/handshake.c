@@ -59,7 +59,7 @@ int main(void) {
                                        NULL, NULL) == PENDING_OK,
           "the pending store");
 
-    handshake_ctx_t alice, server;
+    handshake_ctx_t alice = {0}, server = {0};
     CHECK(handshake_initiator_init(&alice, alice_id, sizeof(alice_id), &alice_key, &g_alice_pins, server_id,
                                    sizeof(server_id)) == HANDSHAKE_OK,
           "initiator init");

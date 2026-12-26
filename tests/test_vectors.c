@@ -23,6 +23,7 @@
 #include "kex.h"
 #include "aead.h"
 #include "secure_mem.h"
+#include "mldsa_version.h"
 
 #ifndef MLDSA_AUTH_LIBOQS_KATS_SIG_JSON
 #error "MLDSA_AUTH_LIBOQS_KATS_SIG_JSON must be defined by the build (see tests/CMakeLists.txt)"
@@ -742,6 +743,86 @@ static void test_chacha20poly1305_rfc8439_vector(void) {
 }
 
 /* ---------------------------------------------------------------------
+ * Test 7: V4-401 (F893) mldsa_keypair_load, version, and mlock helpers.
+ * ------------------------------------------------------------------- */
+
+static void test_v401_f893_helpers(void) {
+    CHECK(strcmp(mldsa_version_string(), MLDSA_AUTH_VERSION_STRING) == 0 &&
+              MLDSA_AUTH_VERSION_NUM == 20100,
+          "v401 f893: mldsa_version_string matches MLDSA_AUTH_VERSION_STRING");
+    CHECK(secure_mem_page_bytes() >= 4096u,
+          "v401 f893: secure_mem_page_bytes returns a page size >= 4096");
+    uint64_t mlock_limit = 0;
+    int mlock_rc = secure_mem_mlock_check(4096u, &mlock_limit);
+#if defined(__EMSCRIPTEN__)
+    CHECK(mlock_rc == -1 && mlock_limit == 0u,
+          "v401 f893: secure_mem_mlock_check returns -1 on emscripten");
+#else
+    CHECK(mlock_rc == 0 || mlock_rc == 1 || mlock_rc == -1,
+          "v401 f893: secure_mem_mlock_check returns defined status");
+#endif
+
+    mldsa_keypair_t orig = {0}, loaded = {0};
+    CHECK(mldsa_keypair_generate(&orig) == 0, "v401 f893: generate orig keypair");
+
+    uint8_t pk_buf[MLDSA_PUBLIC_KEY_BYTES];
+    uint8_t sk_buf[MLDSA_SECRET_KEY_BYTES];
+    memcpy(pk_buf, orig.public_key, sizeof(pk_buf));
+    memcpy(sk_buf, orig.secret_key, sizeof(sk_buf));
+
+    /* NULL / wrong-length rejections. Free `loaded` after any unexpected
+     * success (e.g. under mutation KL1/KL2) so LSan reports only the failed check. */
+    CHECK(mldsa_keypair_load(NULL, pk_buf, sizeof(pk_buf), sk_buf, sizeof(sk_buf)) != 0,
+          "v401 f893: mldsa_keypair_load rejects NULL kp");
+    CHECK(mldsa_keypair_load(&loaded, NULL, sizeof(pk_buf), sk_buf, sizeof(sk_buf)) != 0,
+          "v401 f893: mldsa_keypair_load rejects NULL pk");
+    mldsa_keypair_free(&loaded);
+    CHECK(mldsa_keypair_load(&loaded, pk_buf, sizeof(pk_buf), NULL, sizeof(sk_buf)) != 0,
+          "v401 f893: mldsa_keypair_load rejects NULL sk");
+    mldsa_keypair_free(&loaded);
+    CHECK(mldsa_keypair_load(&loaded, pk_buf, sizeof(pk_buf) - 1u, sk_buf, sizeof(sk_buf)) != 0,
+          "v401 f893: mldsa_keypair_load rejects short pk_len");
+    mldsa_keypair_free(&loaded);
+    CHECK(mldsa_keypair_load(&loaded, pk_buf, sizeof(pk_buf), sk_buf, sizeof(sk_buf) - 1u) != 0,
+          "v401 f893: mldsa_keypair_load rejects short sk_len");
+    mldsa_keypair_free(&loaded);
+
+    /* Overlap rejections: kp/pk, kp/sk, and pk/sk. */
+    CHECK(mldsa_keypair_load(&loaded, loaded.public_key, sizeof(loaded.public_key),
+                             sk_buf, sizeof(sk_buf)) != 0,
+          "v401 f893: mldsa_keypair_load rejects kp/pk overlap");
+    mldsa_keypair_free(&loaded);
+    CHECK(mldsa_keypair_load(&loaded, pk_buf, sizeof(pk_buf),
+                             (const uint8_t *)&loaded, MLDSA_SECRET_KEY_BYTES) != 0,
+          "v401 f893: mldsa_keypair_load rejects kp/sk overlap");
+    mldsa_keypair_free(&loaded);
+    uint8_t shared[MLDSA_SECRET_KEY_BYTES];
+    memcpy(shared, sk_buf, sizeof(shared));
+    CHECK(mldsa_keypair_load(&loaded, shared, MLDSA_PUBLIC_KEY_BYTES,
+                             shared, MLDSA_SECRET_KEY_BYTES) != 0,
+          "v401 f893: mldsa_keypair_load rejects pk/sk overlap");
+    mldsa_keypair_free(&loaded);
+    sodium_memzero(shared, sizeof(shared));
+
+    /* Happy path: loaded key signs under context and verifies with orig.pk. */
+    CHECK(mldsa_keypair_load(&loaded, pk_buf, sizeof(pk_buf), sk_buf, sizeof(sk_buf)) == 0 &&
+              loaded.secret_key != NULL &&
+              memcmp(loaded.public_key, orig.public_key, MLDSA_PUBLIC_KEY_BYTES) == 0,
+          "v401 f893: mldsa_keypair_load succeeds on valid non-overlapping buffers");
+    static const uint8_t msg[] = "keypair_load check";
+    static const uint8_t ctx[] = "mldsa-auth/test-keypair-load/v1";
+    static uint8_t sig[MLDSA_SIGNATURE_MAX_BYTES];
+    size_t sig_len = 0;
+    CHECK(mldsa_sign_ctx(sig, &sig_len, msg, sizeof(msg) - 1u, ctx, sizeof(ctx) - 1u, &loaded) == 0 &&
+              mldsa_verify_ctx(msg, sizeof(msg) - 1u, sig, sig_len, ctx, sizeof(ctx) - 1u, orig.public_key) == 0,
+          "v401 f893: loaded keypair signs and verifies under orig public key");
+
+    sodium_memzero(sk_buf, sizeof(sk_buf));
+    mldsa_keypair_free(&loaded);
+    mldsa_keypair_free(&orig);
+}
+
+/* ---------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------- */
 
@@ -767,6 +848,7 @@ int main(void) {
     test_x25519_low_order_point_rejection();
     test_hkdf_rfc5869_vector();
     test_chacha20poly1305_rfc8439_vector();
+    test_v401_f893_helpers();
 
     OQS_destroy();
 

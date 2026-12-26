@@ -19,6 +19,7 @@ int consumer_shared_selftest(void) {
         return 1;
     }
     static const uint8_t msg[] = "signed inside a shared object";
+    static const uint8_t ctx[] = "example.org/mldsa-consumer/v1";
     static uint8_t sig[MLDSA_SIGNATURE_MAX_BYTES];
     size_t sig_len = 0;
     mldsa_keypair_t kp;
@@ -26,13 +27,13 @@ int consumer_shared_selftest(void) {
         return 2;
     }
     int rc = 0;
-    if (mldsa_sign(sig, &sig_len, msg, sizeof(msg), &kp) != 0) {
+    if (mldsa_sign_ctx(sig, &sig_len, msg, sizeof(msg), ctx, sizeof(ctx) - 1u, &kp) != 0) {
         rc = 3;
-    } else if (mldsa_verify(msg, sizeof(msg), sig, sig_len, kp.public_key) != 0) {
+    } else if (mldsa_verify_ctx(msg, sizeof(msg), sig, sig_len, ctx, sizeof(ctx) - 1u, kp.public_key) != 0) {
         rc = 4;
     } else {
         sig[0] ^= 0x01;
-        if (mldsa_verify(msg, sizeof(msg), sig, sig_len, kp.public_key) == 0) {
+        if (mldsa_verify_ctx(msg, sizeof(msg), sig, sig_len, ctx, sizeof(ctx) - 1u, kp.public_key) == 0) {
             rc = 5; /* a changed signature verified */
         }
     }

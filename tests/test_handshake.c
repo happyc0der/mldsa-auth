@@ -3451,7 +3451,7 @@ static void test_step4_lookup_callback(void) {
 
     /* Pcb-4: argument validation, both directions. */
     {
-        handshake_ctx_t r;
+        handshake_ctx_t r = {0};
         cb_ctx_t cb; memset(&cb, 0, sizeof cb); cb.pk = g_kp_a.public_key;
         clock_reset(); store_fresh(&store, 4);
         CHECK(handshake_responder_init_ext(&r, ID_B, sizeof(ID_B), &g_kp_b, NULL, &cb, &store) ==
@@ -3669,7 +3669,7 @@ static void test_v379_library_contract(void) {
         CHECK(handshake_pending_get_digest(copy, HID, got) == PENDING_ERR_INVALID_ARG &&
                   all_bytes(got, sizeof(got), 0),
               "v379 LC1: a lookup through a copy is refused and returns no digest");
-        handshake_ctx_t ctx;
+        handshake_ctx_t ctx = {0};
         CHECK(handshake_responder_init(&ctx, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, copy) == HANDSHAKE_ERR_INVALID_ARG &&
                   handshake_get_state(&ctx) == HANDSHAKE_STATE_FAILED,
               "v379 LC1: a responder cannot be initialized over a copy of a store");
@@ -3830,6 +3830,181 @@ static void test_v379_library_contract(void) {
     }
 }
 
+/* V4-401 (F148): live re-init refusal across NEW, ESTABLISHED, and unwiped
+ * FAILED states, plus clean retry after failed-arg init and after wipe. */
+static void test_v401_f148_live_reinit(void) {
+    static handshake_pending_store_t store;
+    clock_reset();
+    store_fresh(&store, 8);
+
+    /* Failed-arg initial init does NOT set the live sentinel: retry succeeds. */
+    {
+        handshake_ctx_t ini = {0};
+        CHECK(handshake_initiator_init(&ini, NULL, 0, &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_ERR_INVALID_ARG &&
+                  handshake_get_state(&ini) == HANDSHAKE_STATE_FAILED,
+              "v401 f148: invalid-arg initiator_init returns INVALID_ARG");
+        CHECK(handshake_initiator_init(&ini, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_OK &&
+                  handshake_get_state(&ini) == HANDSHAKE_STATE_NEW,
+              "v401 f148: retry succeeds after failed-arg initiator_init");
+        handshake_ctx_wipe(&ini);
+
+        handshake_ctx_t res = {0};
+        CHECK(handshake_responder_init(&res, NULL, 0, &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_ERR_INVALID_ARG &&
+                  handshake_get_state(&res) == HANDSHAKE_STATE_FAILED,
+              "v401 f148: invalid-arg responder_init returns INVALID_ARG");
+        CHECK(handshake_responder_init(&res, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_OK &&
+                  handshake_get_state(&res) == HANDSHAKE_STATE_NEW,
+              "v401 f148: retry succeeds after failed-arg responder_init");
+        handshake_ctx_wipe(&res);
+    }
+
+    /* Live re-init refused in NEW (valid args and NULL args), state preserved. */
+    {
+        handshake_ctx_t ini = {0};
+        CHECK(handshake_initiator_init(&ini, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_OK,
+              "v401 f148: initiator init NEW");
+        CHECK(handshake_initiator_init(&ini, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&ini) == HANDSHAKE_STATE_NEW,
+              "v401 f148: live initiator_init refused in NEW (valid args)");
+        CHECK(handshake_initiator_init(&ini, NULL, 0, NULL, NULL, NULL, 0) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&ini) == HANDSHAKE_STATE_NEW,
+              "v401 f148: live initiator_init refused in NEW (NULL args, state preserved)");
+        CHECK(handshake_responder_init(&ini, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&ini) == HANDSHAKE_STATE_NEW,
+              "v401 f148: live responder_init refused on initiator in NEW");
+        handshake_ctx_wipe(&ini);
+        CHECK(handshake_initiator_init(&ini, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_OK,
+              "v401 f148: initiator re-init succeeds after wipe");
+        handshake_ctx_wipe(&ini);
+
+        handshake_ctx_t res = {0};
+        CHECK(handshake_responder_init(&res, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_OK,
+              "v401 f148: responder init NEW");
+        CHECK(handshake_responder_init(&res, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&res) == HANDSHAKE_STATE_NEW,
+              "v401 f148: live responder_init refused in NEW (valid args)");
+        CHECK(handshake_responder_init(&res, NULL, 0, NULL, NULL, NULL) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&res) == HANDSHAKE_STATE_NEW,
+              "v401 f148: live responder_init refused in NEW (NULL args, state preserved)");
+        CHECK(handshake_initiator_init(&res, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&res) == HANDSHAKE_STATE_NEW,
+              "v401 f148: live initiator_init refused on responder in NEW");
+        handshake_ctx_wipe(&res);
+        CHECK(handshake_responder_init(&res, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_OK,
+              "v401 f148: responder re-init succeeds after wipe");
+        handshake_ctx_wipe(&res);
+    }
+
+    /* Live re-init refused in ESTABLISHED (keys preserved) and unwiped FAILED. */
+    {
+        pair_t p;
+        pair_init(&p, &store, &g_ks);
+        CHECK(pair_to_client_auth(&p) == HANDSHAKE_OK && pair_finish_both(&p) == HANDSHAKE_OK,
+              "v401 f148: pair established");
+        const uint8_t *k_ini_before = NULL, *k_res_before = NULL;
+        uint8_t saved_ini[KEX_SESSION_KEY_BYTES], saved_res[KEX_SESSION_KEY_BYTES];
+        memset(saved_ini, 0, sizeof(saved_ini));
+        memset(saved_res, 0, sizeof(saved_res));
+        CHECK(handshake_session_key_c2s(&p.ini, &k_ini_before) == HANDSHAKE_OK &&
+                  handshake_session_key_c2s(&p.res, &k_res_before) == HANDSHAKE_OK &&
+                  k_ini_before != NULL && k_res_before != NULL,
+              "v401 f148: read established session keys");
+        if (k_ini_before != NULL) { memcpy(saved_ini, k_ini_before, sizeof(saved_ini)); }
+        if (k_res_before != NULL) { memcpy(saved_res, k_res_before, sizeof(saved_res)); }
+
+        CHECK(handshake_initiator_init(&p.ini, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_initiator_init(&p.ini, NULL, 0, NULL, NULL, NULL, 0) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&p.ini) == HANDSHAKE_STATE_ESTABLISHED,
+              "v401 f148: live initiator_init refused in ESTABLISHED");
+        CHECK(handshake_responder_init(&p.res, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_responder_init(&p.res, NULL, 0, NULL, NULL, NULL) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&p.res) == HANDSHAKE_STATE_ESTABLISHED,
+              "v401 f148: live responder_init refused in ESTABLISHED");
+        const uint8_t *k_ini_after = NULL, *k_res_after = NULL;
+        CHECK(handshake_session_key_c2s(&p.ini, &k_ini_after) == HANDSHAKE_OK &&
+                  handshake_session_key_c2s(&p.res, &k_res_after) == HANDSHAKE_OK &&
+                  memcmp(k_ini_after, saved_ini, sizeof(saved_ini)) == 0 &&
+                  memcmp(k_res_after, saved_res, sizeof(saved_res)) == 0,
+              "v401 f148: established session keys preserved after refused re-init");
+        pair_wipe(&p);
+        sodium_memzero(saved_ini, sizeof(saved_ini));
+        sodium_memzero(saved_res, sizeof(saved_res));
+    }
+
+    /* Unwiped FAILED context still owns secure_mem storage: re-init refused. */
+    {
+        handshake_ctx_t ini = {0};
+        CHECK(handshake_initiator_init(&ini, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_OK,
+              "v401 f148: initiator init for FAILED test");
+        uint8_t ch[CLIENT_HELLO_MAX_ENCODED_LEN];
+        size_t ch_len = 0;
+        CHECK(handshake_initiator_create_client_hello(&ini, ch, sizeof(ch), &ch_len) == HANDSHAKE_OK,
+              "v401 f148: create client hello");
+        uint8_t bogus_sh[8] = {0};
+        CHECK(handshake_initiator_verify_server_hello(&ini, bogus_sh, sizeof(bogus_sh)) != HANDSHAKE_OK &&
+                  handshake_get_state(&ini) == HANDSHAKE_STATE_FAILED,
+              "v401 f148: initiator transitions to FAILED");
+        uint8_t *keys_ptr = ini.session_keys;
+        CHECK(keys_ptr != NULL &&
+                  handshake_initiator_init(&ini, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_initiator_init(&ini, NULL, 0, NULL, NULL, NULL, 0) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&ini) == HANDSHAKE_STATE_FAILED &&
+                  ini.session_keys == keys_ptr,
+              "v401 f148: live initiator_init refused in unwiped FAILED (storage preserved)");
+        handshake_ctx_wipe(&ini);
+        CHECK(handshake_initiator_init(&ini, ID_A, sizeof(ID_A), &g_kp_a, &g_ks, ID_B, sizeof(ID_B)) ==
+                  HANDSHAKE_OK,
+              "v401 f148: initiator re-init succeeds after wiping FAILED context");
+        handshake_ctx_wipe(&ini);
+
+        handshake_ctx_t res = {0};
+        CHECK(handshake_responder_init(&res, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_OK,
+              "v401 f148: responder init for FAILED test");
+        uint8_t bogus_ch[8] = {0};
+        CHECK(handshake_responder_accept_client_hello(&res, bogus_ch, sizeof(bogus_ch)) != HANDSHAKE_OK &&
+                  handshake_get_state(&res) == HANDSHAKE_STATE_FAILED,
+              "v401 f148: responder transitions to FAILED");
+        uint8_t *res_keys_ptr = res.session_keys;
+        CHECK(res_keys_ptr != NULL &&
+                  handshake_responder_init(&res, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_responder_init(&res, NULL, 0, NULL, NULL, NULL) ==
+                  HANDSHAKE_ERR_UNEXPECTED_STATE &&
+                  handshake_get_state(&res) == HANDSHAKE_STATE_FAILED &&
+                  res.session_keys == res_keys_ptr,
+              "v401 f148: live responder_init refused in unwiped FAILED (storage preserved)");
+        handshake_ctx_wipe(&res);
+        CHECK(handshake_responder_init(&res, ID_B, sizeof(ID_B), &g_kp_b, &g_ks, &store) ==
+                  HANDSHAKE_OK,
+              "v401 f148: responder re-init succeeds after wiping FAILED context");
+        handshake_ctx_wipe(&res);
+    }
+
+    handshake_pending_store_wipe(&store);
+}
+
 static void run_step4_tests(void) {
     if (mldsa_keypair_generate(&g_kp_a) != 0 || mldsa_keypair_generate(&g_kp_b) != 0 ||
         mldsa_keypair_generate(&g_kp_c) != 0) {
@@ -3883,6 +4058,7 @@ static void run_step4_tests(void) {
     test_step4_external_ledger();
     test_step4_lookup_callback();                     /* store API hygiene */
     test_v379_library_contract();               /* V4-379 LC1-LC5 */
+    test_v401_f148_live_reinit();               /* V4-401 F148 */
 
     mldsa_keypair_free(&g_kp_a);
     mldsa_keypair_free(&g_kp_b);

@@ -29,7 +29,7 @@ add_library(mldsa_client STATIC
 target_include_directories(mldsa_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/store)
 target_link_libraries(mldsa_client PUBLIC mldsa_keys mldsa_ws mldsa_core)
 target_compile_options(mldsa_client PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
-target_compile_definitions(mldsa_client PRIVATE ${MLDSA_HARDENING_DEFS})
+target_compile_definitions(mldsa_client PRIVATE ${MLDSA_HARDENING_DEFS} MLDSA_INTERNAL_BARE_SIGN)
 target_link_options(mldsa_client PUBLIC ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
 
 # V4-13b: client_core's flat export surface for JavaScript. Built natively
@@ -98,7 +98,7 @@ target_include_directories(mldsa_authd PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAK
 # mldsa_authd needs sqlite3.h on its include path.
 target_link_libraries(mldsa_authd PUBLIC mldsa_client mldsa_cli_common mldsa_demo PRIVATE sqlite3)
 target_compile_options(mldsa_authd PRIVATE ${MLDSA_HARDENING_FLAGS} ${MLDSA_SANITIZE_FLAGS})
-target_compile_definitions(mldsa_authd PRIVATE ${MLDSA_HARDENING_DEFS})
+target_compile_definitions(mldsa_authd PRIVATE ${MLDSA_HARDENING_DEFS} MLDSA_INTERNAL_BARE_SIGN)
 target_link_options(mldsa_authd PUBLIC ${MLDSA_SANITIZE_FLAGS} ${MLDSA_HARDENING_LINK_FLAGS})
 
 # The daemon binary.

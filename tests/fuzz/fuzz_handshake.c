@@ -109,7 +109,7 @@ static void initiator_hello(handshake_ctx_t *ini) {
 }
 
 static void scenario_client_hello(fuzz_chunks_t *chunks) {
-    handshake_ctx_t res;
+    handshake_ctx_t res = {0};
     const uint8_t *c = NULL;
     size_t n = 0;
     responder_init(&res);
@@ -154,7 +154,7 @@ static void scenario_client_hello(fuzz_chunks_t *chunks) {
 
 static void scenario_server_hello(fuzz_chunks_t *chunks) {
     const fuzz_transcript_t *g = fuzz_genuine_transcript();
-    handshake_ctx_t ini;
+    handshake_ctx_t ini = {0};
     const uint8_t *c = NULL;
     size_t n = 0;
     initiator_hello(&ini);
@@ -172,8 +172,8 @@ static void scenario_server_hello(fuzz_chunks_t *chunks) {
 
 static void scenario_client_auth(fuzz_chunks_t *chunks) {
     const fuzz_transcript_t *g = fuzz_genuine_transcript();
-    handshake_ctx_t ini;
-    handshake_ctx_t res;
+    handshake_ctx_t ini = {0};
+    handshake_ctx_t res = {0};
     uint8_t sh[SERVER_HELLO_MAX_ENCODED_LEN];
     size_t shn = 0;
     initiator_hello(&ini);
